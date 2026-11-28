@@ -34,6 +34,7 @@ function setup() {
 
     seedSettings_(books.SYSTEM.getSheetByName('設定'), report);
     seedFirstAdmin_(books.SYSTEM.getSheetByName('管理者'), report);
+    seedUnits_(books.SYSTEM.getSheetByName('單位'), report);
 
     appendRow_(logBook.getSheetByName('LOG'), {
       '時間': now_(),

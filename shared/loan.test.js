@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const L = require('./loan.js');
 
 const GOOD = {
-  '借用人姓名': ' 王小明 ', '學號或職號': 'B1234567', '系所單位': '資工系', '手機': '0912-345678', 'Email': 'a@b.edu.tw',
+  '身分': '學生', '借用人姓名': ' 王小明 ', '指導教授': '陳大文', '學號或職號': 'B1234567', '系所單位': '資工系', '手機': '0912-345678', 'Email': 'a@b.edu.tw',
   '用途': '專題', '使用地點': '301 教室', '預計借出日': '2026/11/20', '預計歸還日': '2026-11-27', items: ['I000001', 'i000001', 'I000002', 'x'],
 };
 
@@ -25,6 +25,18 @@ test('申請檢查：正常內容整理後通過，物品去重並忽略不合�
   assert.strictEqual(r.data['借用人姓名'], '王小明');
   assert.strictEqual(r.data['預計借出日'], '2026-11-20');
   assert.deepStrictEqual(r.items, ['I000001', 'I000002']);
+});
+
+test('申請檢查：身分、指導教授（學生必填、教職員清空）、分機', () => {
+  const staff = L.validateLoanRequest(Object.assign({}, GOOD, { '身分': '教職員', '指導教授': '某人', '分機': '5891' }), '2026-11-16');
+  assert.deepStrictEqual(staff.errors, []);
+  assert.strictEqual(staff.data['指導教授'], '');
+  assert.strictEqual(staff.data['分機'], '5891');
+  const r = L.validateLoanRequest(Object.assign({}, GOOD, { '指導教授': '', '分機': 'abc' }), '2026-11-16');
+  assert.ok(r.errors.indexOf('學生請填寫指導教授') !== -1);
+  assert.ok(r.errors.indexOf('分機只能是數字') !== -1);
+  assert.ok(L.validateLoanRequest(Object.assign({}, GOOD, { '身分': '' }), '2026-11-16').errors.indexOf('請填寫身分') !== -1);
+  assert.ok(L.validateLoanRequest(Object.assign({}, GOOD, { '身分': '校友' }), '2026-11-16').errors.indexOf('身分請選學生或教職員') !== -1);
 });
 
 test('申請檢查：缺欄位、格式、日期、件數', () => {

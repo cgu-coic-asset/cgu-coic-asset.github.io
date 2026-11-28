@@ -22,7 +22,8 @@ function reservedItems_() {
 
 /**
  * 公開申請。payload：申請欄位＋items（物品ID 陣列）。
- * 物品必須開放借用、在庫、沒有被其他申請占用。回傳給申請人看的借用單（可列印）。
+ * 物品必須開放借用、在庫、沒有被其他申請占用。含不同保管單位的物品時依單位拆成多張（申請群組＝第一張單號），
+ * 每張只找一位主管簽。回傳給申請人看的借用單（可列印）：{ loans: [...], loan（第一張，相容舊畫面）, unit, units }。
  */
 function loanApply_(payload, actor) {
   const now = new Date();
@@ -52,31 +53,47 @@ function loanApply_(payload, actor) {
     return r;
   });
 
+  const units = loadUnits_();
+  const groups = splitByUnit(picked, defaultUnit_(units));
   const nowText = now_();
   const date = Utilities.formatDate(new Date(), TZ, 'yyyyMMdd');
   const sh = loanSheet_();
-  const id = nextLoanId(readRows_(sh).map(function (r) { return r['借用單號']; }), date);
-  const who = actor.email || '訪客';
-  const loan = stampNew(Object.assign({}, v.data, {
-    '借用單號': id, '狀態': LOAN_APPLIED, '申請時間': nowText, '結案時間': '', '已遮蔽': '',
-  }), who, nowText);
-  appendRow_(sh, loan);
-
   const dsh = loanDetailSheet_();
-  const details = picked.map(function (r, i) {
-    const d = stampNew({
-      '明細編號': id + '-' + ('0' + (i + 1)).slice(-2), '借用單號': id, '類型': 'ITEM', '資產鍵': r['物品ID'],
-      '名稱': r['名稱'], '數量': '1', '系所內部編號': r['系所編號'] || '', '借出時間': '', '借出經手人': '',
-      '歸還時間': '', '歸還經手人': '', '狀態': DETAIL_APPLIED, '備註': '',
-    }, who, nowText);
-    appendRow_(dsh, d);
-    return Object.assign({}, d, { '規格': r['規格'] || '' });
+  const ids = readRows_(sh).map(function (r) { return r['借用單號']; });
+  const who = actor.email || '訪客';
+  let groupId = '';
+  const created = groups.map(function (g) {
+    const id = nextLoanId(ids, date);
+    ids.push(id);
+    if (!groupId) groupId = id;
+    const unit = findUnit(units, g.unit);
+    const loan = stampNew(Object.assign({}, v.data, {
+      '借用單號': id, '狀態': LOAN_APPLIED, '申請時間': nowText, '結案時間': '', '已遮蔽': '',
+      '保管單位': unit ? unit['簡寫'] : g.unit, '需主管簽核': g.needApproval ? '是' : '否', '申請群組': groupId,
+    }), who, nowText);
+    appendRow_(sh, loan);
+    const details = g.items.map(function (r, i) {
+      const d = stampNew({
+        '明細編號': id + '-' + ('0' + (i + 1)).slice(-2), '借用單號': id, '類型': 'ITEM', '資產鍵': r['物品ID'],
+        '名稱': r['名稱'], '數量': '1', '系所內部編號': r['系所編號'] || '', '借出時間': '', '借出經手人': '',
+        '歸還時間': '', '歸還經手人': '', '狀態': DETAIL_APPLIED, '備註': '',
+      }, who, nowText);
+      appendRow_(dsh, d);
+      return Object.assign({}, d, { '規格': r['規格'] || '' });
+    });
+    return { loan: loan, details: details, items: g.items };
   });
-  writeLog_(actor, '借用申請', '借用單', id, '', {
-    借用人: v.data['借用人姓名'], 件數: details.length, 物品: details.map(function (d) { return d['系所內部編號'] || d['資產鍵']; }).join('、'),
-  }, '', '網頁');
-  notifyNewLoan_(loan, details, picked);
-  return { loan: loanForApplicant(loan, details), unit: setting_('單位名稱') };
+  const allIds = created.map(function (c) { return c.loan['借用單號']; });
+  created.forEach(function (c) {
+    writeLog_(actor, '借用申請', '借用單', c.loan['借用單號'], '', {
+      借用人: v.data['借用人姓名'], 保管單位: c.loan['保管單位'], 件數: c.details.length,
+      物品: c.details.map(function (d) { return d['系所內部編號'] || d['資產鍵']; }).join('、'),
+      同次申請: allIds.length > 1 ? allIds.join('、') : '',
+    }, '', '網頁');
+    notifyNewLoan_(c.loan, c.details, c.items);
+  });
+  const loans = created.map(function (c) { return Object.assign(loanForApplicant(c.loan, c.details), { group: allIds }); });
+  return { loans: loans, loan: loans[0], unit: setting_('單位名稱'), units: units };
 }
 
 /** 新申請寄信給經管人等（失敗只記錄，不影響申請）。 */
@@ -101,19 +118,22 @@ function loanCounts_(data, now) {
   const since = Utilities.formatDate(new Date(now.getTime() - 3600000), TZ, 'yyyy-MM-dd HH:mm:ss');
   const phone = String(data['手機']).replace(/\D/g, '');
   const email = String(data['Email']).toLowerCase();
-  const out = { global: 0, contact: 0, openPhone: 0 };
-  let byPhone = 0;
-  let byEmail = 0;
+  // 同一次申請拆成的多張算一次（以申請群組計）
+  const open = {};
+  const global = {};
+  const byPhone = {};
+  const byEmail = {};
   readRows_(loanSheet_()).forEach(function (r) {
+    const g = r['申請群組'] || r['借用單號'];
     const samePhone = String(r['手機']).replace(/\D/g, '') === phone;
-    if (samePhone && r['狀態'] === LOAN_APPLIED) out.openPhone++;
+    if (samePhone && r['狀態'] === LOAN_APPLIED) open[g] = true;
     if (String(r['申請時間']) < since) return;
-    out.global++;
-    if (samePhone) byPhone++;
-    if (String(r['Email']).toLowerCase() === email) byEmail++;
+    global[g] = true;
+    if (samePhone) byPhone[g] = true;
+    if (String(r['Email']).toLowerCase() === email) byEmail[g] = true;
   });
-  out.contact = Math.max(byPhone, byEmail);
-  return out;
+  const n = function (o) { return Object.keys(o).length; };
+  return { global: n(global), contact: Math.max(n(byPhone), n(byEmail)), openPhone: n(open) };
 }
 
 /**
@@ -173,7 +193,16 @@ function loanLookup_(payload) {
   const details = readRows_(loanDetailSheet_()).filter(function (d) { return d['借用單號'] === id; }).map(function (d) {
     return Object.assign({}, d, { '規格': (items[d['資產鍵']] || {})['規格'] || '' });
   });
-  return { loan: loanForApplicant(loan, details), unit: setting_('單位名稱') };
+  const out = loanForApplicant(loan, details);
+  out.group = loanGroupIds_(loan);
+  return { loan: out, unit: setting_('單位名稱'), units: loadUnits_() };
+}
+
+/** 同一次申請拆成的各張單號（沒有拆單就只有自己）。 */
+function loanGroupIds_(loan) {
+  const g = loan['申請群組'];
+  if (!g) return [loan['借用單號']];
+  return readRows_(loanSheet_()).filter(function (r) { return r['申請群組'] === g; }).map(function (r) { return r['借用單號']; });
 }
 
 // ---------- 管理：清單、單張、借出（M2-04）----------
@@ -209,6 +238,9 @@ function loanGet_(payload) {
   const byId = {};
   items.forEach(function (r) { byId[r['物品ID']] = r; });
   const reserved = reservedItems_();
+  const units = loadUnits_();
+  const defUnit = defaultUnit_(units);
+  const sameUnit = loanUnitCheck_(loan, defUnit);
   const photos = readRows_(photoSheet_()).filter(function (p) { return p['狀態'] === PHOTO_ACTIVE && String(p['關聯編號']).indexOf(id + '-') === 0; });
   const details = readRows_(loanDetailSheet_()).filter(function (d) { return d['借用單號'] === id; }).map(function (d) {
     const it = byId[d['資產鍵']] || {};
@@ -221,13 +253,19 @@ function loanGet_(payload) {
     if (loan['狀態'] === LOAN_APPLIED) {
       o.candidates = items.filter(function (r) {
         return r['物品ID'] !== d['資產鍵'] && r['名稱'] === (it['名稱'] || d['名稱']) && (r['規格'] || '') === (it['規格'] || '') &&
-          isLendable(r) && !reserved[r['物品ID']];
+          isLendable(r) && !reserved[r['物品ID']] && sameUnit(r);
       }).map(function (r) { return { 物品ID: r['物品ID'], 系所編號: r['系所編號'] || '' }; })
         .sort(function (a, b) { return compareItemCodes(a['系所編號'], b['系所編號']); });
     }
     return o;
   });
-  return { loan: publicRow_(loan), details: details, unit: setting_('單位名稱') };
+  return { loan: publicRow_(loan), details: details, unit: setting_('單位名稱'), units: units, group: loanGroupIds_(loan) };
+}
+
+/** 換件只能換同一保管單位的物品（舊單沒有保管單位就不限制）。回傳 function(物品列) → 布林。 */
+function loanUnitCheck_(loan, defUnit) {
+  const u = String(loan['保管單位'] || '').toLowerCase();
+  return function (item) { return !u || itemLoanPolicy(item, defUnit).unit.toLowerCase() === u; };
 }
 
 /** 借出、歸還照片。payload：{ loanId, detailId, itemId, purpose（借出／歸還）, base64, takenAt, originalName }。 */
@@ -273,6 +311,7 @@ function loanCheckout_(payload, actor) {
   const ish = itemSheet_();
   const items = readRows_(ish);
   const reserved = reservedItems_();
+  const sameUnit = loanUnitCheck_(loan, defaultUnit_());
   const nowText = now_();
   const logs = [];
   const fixedChanges = [];
@@ -287,6 +326,7 @@ function loanCheckout_(payload, actor) {
     const label = (it && it['系所編號']) || l.itemId;
     if (!it || !isLendable(it)) throw new AppError('BAD_REQUEST', label + ' 目前不能借（狀態或開放借用已變更）');
     if (reserved[l.itemId] && reserved[l.itemId] !== id) throw new AppError('BAD_REQUEST', label + ' 已被借用單 ' + reserved[l.itemId] + ' 占用');
+    if (l.itemId !== d['資產鍵'] && !sameUnit(it)) throw new AppError('BAD_REQUEST', label + ' 屬於其他保管單位，不能換到這張單（主管簽核不同）');
     let fixed = null;
     if (it['資產編號']) {
       fixed = findAssetRows_('FIXED', it['資產編號'])[0];

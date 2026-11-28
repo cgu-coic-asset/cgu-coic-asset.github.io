@@ -162,6 +162,8 @@ input.qty { width: 5em; display: inline-block; min-height: 32px; padding: 4px 8p
 .grid-table th, .grid-table td { border: 1px solid var(--line); padding: 6px; text-align: left; vertical-align: top; }
 .grid-table td:nth-child(4), .grid-table td:nth-child(5), .grid-table td:nth-child(6) { min-width: 4.5em; }
 .signs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px 24px; margin-top: 18px; }
+.signs .na span { border-bottom-style: dashed; color: var(--muted); }
+.slip + .slip { margin-top: 16px; break-before: page; page-break-before: always; }
 .signs div { font-size: .85rem; color: var(--muted); }
 .signs span { display: block; border-bottom: 1px solid var(--text); height: 32px; }
 @media print {

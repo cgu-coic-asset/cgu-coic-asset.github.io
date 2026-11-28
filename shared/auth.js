@@ -41,6 +41,7 @@ var PERMISSIONS = {
   'admin.manage': [ROLE_SUPER],
   'log.view': [ROLE_SUPER],
   'system.manage': [ROLE_SUPER],
+  'unit.manage': [ROLE_SUPER],
 };
 
 function normalizeEmail(email) {

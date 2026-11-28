@@ -72,6 +72,18 @@ function validateItemChanges_(changes, all, current) {
     changes['系所編號'] = code;
   }
   if (changes['名稱'] !== undefined && !String(changes['名稱']).trim()) throw new AppError('BAD_REQUEST', '名稱不可空白');
+  validateItemPolicy_(changes);
+}
+
+/** 保管單位、需主管簽核、設備等級：單位存成正式簡寫（大小寫照單位表）；空白＝回到預設。 */
+function validateItemPolicy_(changes) {
+  const fields = ['保管單位', '需主管簽核', '設備等級'];
+  if (!fields.some(function (f) { return changes[f] !== undefined; })) return;
+  fields.forEach(function (f) { if (changes[f] !== undefined) changes[f] = String(changes[f] || '').trim(); });
+  const units = loadUnits_();
+  const errors = itemPolicyErrors(changes, units);
+  if (errors.length) throw new AppError('BAD_REQUEST', errors.join('；'));
+  if (changes['保管單位']) changes['保管單位'] = findUnit(units, changes['保管單位'])['簡寫'];
 }
 
 /**
@@ -121,6 +133,8 @@ function buildItems_(defs, all, actor, nowText) {
     if (!name) throw new AppError('BAD_REQUEST', '第 ' + (i + 1) + ' 筆沒有名稱');
     const manager = normalizeEmail(d['經管人'] || (src ? src['經管人'] : '') || '');
     if (manager) validateAssetChanges_({ '經管人': manager });
+    const policy = { '保管單位': d['保管單位'] || '', '需主管簽核': d['需主管簽核'] || '', '設備等級': d['設備等級'] || '' };
+    if (policy['保管單位'] || policy['需主管簽核'] || policy['設備等級']) validateItemPolicy_(policy);
 
     const id = nextItemId(ids);
     ids.push(id);
@@ -130,6 +144,7 @@ function buildItems_(defs, all, actor, nowText) {
       '部門代號': src ? src['部門代號'] : (String(d['部門代號'] || '').trim().toUpperCase() || defaultDept),
       '狀態': '在庫', '開放借用': d['開放借用'] === '否' ? '否' : '是', '經管人': manager,
       '目前位置': String(d['目前位置'] || (src ? currentLocation(src) : '') || '').trim(), '備註': String(d['備註'] || ''),
+      '保管單位': policy['保管單位'], '需主管簽核': policy['需主管簽核'], '設備等級': policy['設備等級'],
     }, actor.email, nowText);
   });
 }

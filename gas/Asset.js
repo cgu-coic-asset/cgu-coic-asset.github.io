@@ -23,7 +23,11 @@ function assetList_(payload) {
   }
   out.inventory = inventoryInfo_(payload.type, null);
   out.openCases = openCaseCountsAll_();
-  if (payload.type === 'ITEM') out.loans = itemLoanInfo_();
+  if (payload.type === 'ITEM') {
+    out.loans = itemLoanInfo_();
+    out.units = loadUnits_();
+    out.defaultUnit = defaultUnit_(out.units);
+  }
   out.rows = rows;
   return out;
 }
@@ -56,6 +60,10 @@ function assetGet_(payload) {
   }
   out.inventory = inventoryForAsset_(payload.type, rows[0]);
   out.cases = casesOfAsset_(payload.type, key);
+  if (payload.type === 'ITEM') {
+    out.units = loadUnits_();
+    out.defaultUnit = defaultUnit_(out.units);
+  }
   out.rows = rows;
   return out;
 }
@@ -102,12 +110,13 @@ function assetAssign_(payload, actor) {
   const items = payload.items || [];
   if (!items.length) throw new AppError('BAD_REQUEST', '請先勾選資產');
   const field = payload.field || '經管人';
-  if (ASSET_BATCH_FIELDS.indexOf(field) === -1) throw new AppError('BAD_REQUEST', '這個欄位不能批次修改：' + field);
+  if (batchFields(payload.type).indexOf(field) === -1) throw new AppError('BAD_REQUEST', '這個欄位不能批次修改：' + field);
   const changes = {};
   changes[field] = payload.value !== undefined ? payload.value : (payload.manager || '');
   if (field === '開放借用' && !changes[field]) throw new AppError('BAD_REQUEST', '請選擇開放借用：是或否');
   if (field === '目前位置') changes[field] = String(changes[field] || '').replace(/\s+/g, ' ').trim().slice(0, 100);
   validateAssetChanges_(changes);
+  if (payload.type === 'ITEM') validateItemPolicy_(changes);
 
   const sh = targetSheet_(t);
   const existing = readRows_(sh);

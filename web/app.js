@@ -179,6 +179,7 @@ const routes = [
   { re: /^#\/mine$/, view: viewMine, perm: 'self.view' },
   { re: /^#\/import$/, view: viewImport, perm: 'asset.import' },
   { re: /^#\/assets$/, view: viewAssets, perm: 'asset.view' },
+  { re: /^#\/units$/, view: viewUnits, perm: 'asset.view' },
 ];
 
 function render() {
@@ -234,6 +235,7 @@ function viewHome(view) {
         tile('#/admins', '帳號', 'Super、Admin、User', true) +
         tile('#/system', '系統維運', '備份、NAS、容量、清理、遮蔽', true) +
         tile('#/logs', '操作紀錄', '查詢 LOG、匯出', true) +
+        tile('#/units', '保管單位', '單位、主管職稱（申請單簽名格）', true) +
         '</div>';
     }
   } else if (role === ROLE_USER) {
@@ -354,12 +356,16 @@ async function viewApply(view) {
   const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
   const field = (f) => {
     const id = 'ap_' + f.name;
-    const type = f.name.indexOf('日') !== -1 ? 'date' : f.name === 'Email' ? 'email' : f.name === '手機' ? 'tel' : 'text';
+    if (f.name === '身分') {
+      return '<label for="' + id + '">身分</label><select id="' + id + '">' + LOAN_IDENTITIES.map((v) => '<option>' + v + '</option>').join('') + '</select>';
+    }
+    const type = f.name.indexOf('日') !== -1 ? 'date' : f.name === 'Email' ? 'email' : f.name === '手機' || f.name === '分機' ? 'tel' : 'text';
     const extra = type === 'date' ? ' min="' + today + '"' : '';
     const input = f.name === '用途' || f.name === '備註'
       ? '<textarea id="' + esc(id) + '" rows="2" maxlength="' + f.max + '"></textarea>'
       : '<input id="' + esc(id) + '" type="' + type + '" maxlength="' + f.max + '"' + extra + (f.name === 'Email' ? ' autocomplete="email"' : f.name === '借用人姓名' ? ' autocomplete="name"' : '') + '>';
-    return '<label for="' + esc(id) + '">' + esc(f.name) + (f.required ? '' : '（選填）') + '</label>' + input;
+    const label = f.name === '指導教授' ? '指導教授（學生必填）' : esc(f.name) + (f.required ? '' : '（選填）');
+    return '<div id="apf_' + esc(f.name) + '"><label for="' + esc(id) + '">' + label + '</label>' + input + '</div>';
   };
   view.innerHTML = '<h1>申請借用</h1><div class="card"><h2>借用物品（' + items.length + ' 件）</h2><ul class="list">' +
     items.map((it) => '<li><span class="code">' + esc(it.code || '未編號') + '</span> ' + esc(it.name) + (it.spec ? '<div class="meta">' + esc(it.spec) + '</div>' : '') + '</li>').join('') +
@@ -367,10 +373,14 @@ async function viewApply(view) {
     '<form class="card" id="apForm">' + LOAN_APPLICANT_FIELDS.map(field).join('') +
     // 防機器人：人看不到、不會填的欄位
     '<div class="hp" aria-hidden="true"><label for="apWebsite">網站</label><input id="apWebsite" name="website" tabindex="-1" autocomplete="off"></div>' +
-    '<p class="meta muted">送出後會產生借用單號，請印出（或存 PDF）帶到系辦，借出時簽名。資料只用於本次借用管理。</p>' +
+    '<p class="meta muted">送出後會產生借用單號，請印出（或存 PDF），找指導教授與保管單位主管簽名後帶到系辦。物品屬於不同保管單位時會分成幾張，每張各找一位主管簽。資料只用於本次借用管理。</p>' +
     '<div id="apErr" class="meta" style="color:var(--bad)"></div>' +
     '<div class="row" style="justify-content:flex-end"><button class="primary" type="submit" id="apGo">送出申請</button></div></form>';
   $('#ap_預計借出日').value = today;
+  // 教職員沒有指導教授
+  const syncIdentity = () => { $('#apf_指導教授').hidden = $('#ap_身分').value === LOAN_IDENTITY_STAFF; };
+  $('#ap_身分').onchange = syncIdentity;
+  syncIdentity();
   const openedAt = Date.now();
   $('#apForm').onsubmit = async (ev) => {
     ev.preventDefault();
@@ -407,25 +417,41 @@ function viewLoanLookup(view) {
   };
 }
 
-/** 借用單（可列印）：表頭、借用人、物品、借出與歸還簽名欄。 */
+/** 借用單（可列印）：表頭、借用人、物品、簽名欄。同一次申請拆成多張時每張一頁。 */
 function renderLoanSlip(view, data, fresh, backHref, backText) {
-  const l = data.loan;
+  const loans = data.loans || [data.loan];
+  const ids = loans.map((l) => l['借用單號']);
+  view.innerHTML = (fresh ? '<div class="card no-print"><strong>已送出申請。</strong><div class="meta">借用單號 <strong>' + esc(ids.join('、')) + '</strong>' +
+      (ids.length > 1 ? '（物品屬於不同保管單位，分成 ' + ids.length + ' 張，每張各找一位主管簽名）' : '') +
+      '。請按「列印借用單」印出或存成 PDF，簽好後帶到系辦借出。之後可用單號與手機在「查詢借用單」再印一次。</div></div>' : '') +
+    loans.map((l) => slipHtml(l, data)).join('') +
+    '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">列印借用單</button><a class="btn" href="' +
+    esc(backHref || '#/public') + '">' + esc(backText || '回可借設備') + '</a></div>';
+  $('#slipPrint').onclick = () => window.print();
+}
+
+function slipHtml(l, data) {
   const kv = (k) => '<tr><th>' + esc(k) + '</th><td>' + esc(l[k] || '') + '</td></tr>';
-  view.innerHTML = (fresh ? '<div class="card no-print"><strong>已送出申請。</strong><div class="meta">借用單號 <strong>' + esc(l['借用單號']) +
-      '</strong>。請按「列印借用單」印出或存成 PDF，帶到系辦借出並簽名。之後可用單號與手機在「查詢借用單」再印一次。</div></div>' : '') +
-    '<div class="slip"><h1 class="center">' + esc(data.unit || '') + ' 設備借用單</h1>' +
+  const unit = findUnit(data.units, l['保管單位']);
+  const staff = l['身分'] === LOAN_IDENTITY_STAFF;
+  const group = (l.group || []).length > 1 ? l.group : [];
+  return '<div class="slip"><h1 class="center">' + esc(data.unit || '') + ' 設備借用單</h1>' +
     '<div class="row spread meta"><span>借用單號：<strong>' + esc(l['借用單號']) + '</strong></span><span>狀態：' + esc(l['狀態']) + '</span><span>申請時間：' + esc(l['申請時間']) + '</span></div>' +
-    '<table class="kv slip-table">' + ['借用人姓名', '學號或職號', '系所單位', '手機', 'Email', '指導教授', '用途', '使用地點'].map(kv).join('') +
+    (l['保管單位'] ? '<div class="meta">保管單位：<strong>' + esc(unit ? unit['中文名稱'] + ' ' + unit['簡寫'] : l['保管單位']) + '</strong>' +
+      (group.length ? '　本次申請共 ' + group.length + ' 張：' + esc(group.join('、')) : '') + '</div>' : '') +
+    '<table class="kv slip-table">' + (l['身分'] ? kv('身分') : '') + ['借用人姓名', '學號或職號', '系所單位'].map(kv).join('') +
+    '<tr><th>手機／分機</th><td>' + esc(l['手機'] || '') + (l['分機'] ? '　分機 ' + esc(l['分機']) : '') + '</td></tr>' +
+    kv('Email') + (staff ? '' : kv('指導教授')) + kv('用途') + kv('使用地點') +
     '<tr><th>預計借用期間</th><td>' + esc(l['預計借出日']) + ' ～ ' + esc(l['預計歸還日']) + '</td></tr>' + (l['備註'] ? kv('備註') : '') + '</table>' +
     '<table class="grid-table"><thead><tr><th>#</th><th>系所編號</th><th>名稱／規格</th><th>借出核對</th><th>歸還日期</th><th>歸還經手</th></tr></thead><tbody>' +
     l.details.map((d, i) => '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(d['系所編號'] || '') + '</strong></td><td>' + esc(d['名稱']) +
       (d['規格'] ? '<div class="meta">' + esc(d['規格']) + '</div>' : '') + '</td><td></td><td>' + esc((d['歸還時間'] || '').slice(0, 10)) + '</td><td></td></tr>').join('') +
     '</tbody></table>' +
-    '<p class="meta">借用人同意妥善使用並於預計歸還日前歸還；遺失或損壞依規定賠償。</p>' +
-    '<div class="signs"><div>借用人簽名<span></span></div><div>借出經手人<span></span></div><div>借出日期<span></span></div><div>全部歸還確認<span></span></div></div></div>' +
-    '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">列印借用單</button><a class="btn" href="' +
-    esc(backHref || '#/public') + '">' + esc(backText || '回可借設備') + '</a></div>';
-  $('#slipPrint').onclick = () => window.print();
+    '<p class="meta">借用人同意妥善使用並於預計歸還日前歸還，不得轉借他人；遺失或損壞應立即通知系辦，並依規定賠償。</p>' +
+    '<div class="signs"><div>借用人簽名<span></span></div>' +
+    (staff ? '<div class="na">指導教授<span>不適用 N/A</span></div>' : '<div>指導教授<span></span></div>') +
+    (l['需主管簽核'] === '是' ? '<div>' + esc(supervisorTitle(unit).zh) + '<span></span></div>' : '') +
+    '<div>借出經手人<span></span></div><div>借出日期<span></span></div><div>全部歸還確認<span></span></div></div></div>';
 }
 
 /** 依序載入縮圖（一次一張，避免同時打太多請求）。 */
@@ -529,6 +555,7 @@ async function viewAsset(view, params) {
     return;
   }
   if (seq !== state.viewSeq) return;
+  rememberUnits(data);
   renderAssetDetail(view, type, data.rows, data.managers, data.items, data.inventory, data.cases);
 }
 
@@ -797,7 +824,7 @@ function renderAssetDetail(view, type, rows, managers, pieces, inventory, cases)
         ? '固定資產 <a href="#/asset/F/' + encodeURIComponent(main['資產編號']) + '">' + esc(main['資產編號']) + '</a> ' + esc(main['資產名稱'] || '')
         : '無帳物品（不在學校清冊）';
     table = kv('系所編號', '<strong>' + esc(main['系所編號'] || '（未編號）') + '</strong>') + kv('物品ID', esc(main['物品ID'])) +
-      kv('規格', esc(main['規格'])) + kv('對應', link) + kv('部門', esc(main['部門代號'])) +
+      kv('規格', esc(main['規格'])) + kv('對應', link) + itemPolicyRows(main, kv) + kv('部門', esc(main['部門代號'])) +
       (main['保管人代號'] ? kv('保管人', custodian) : '') + kv('經管人', esc(managerLabel(main['經管人'], managers))) +
       kv('目前位置', esc(main['目前位置'])) + kv('開放借用', esc(main['開放借用'] || '否')) +
       kv('最近盤點', esc(fmtDate(main['最近盤點日']) + ' ' + (main['最近盤點結果'] || ''))) + kv('備註', esc(main['備註']));
@@ -869,7 +896,10 @@ function editAsset(type, row, managers, done) {
       ? '<label for="eCode">系所編號（例 COIC-001；留空＝未編號）</label><input id="eCode" value="' + esc(row['系所編號']) + '">' +
         '<label for="eName">名稱</label><input id="eName" value="' + esc(row['名稱']) + '">' +
         '<label for="eSpec">規格</label><input id="eSpec" value="' + esc(row['規格']) + '">' +
-        '<label for="eLoc">目前位置</label><input id="eLoc" value="' + esc(row['目前位置']) + '">'
+        '<label for="eLoc">目前位置</label><input id="eLoc" value="' + esc(row['目前位置']) + '">' +
+        '<label for="eUnit">保管單位（借用申請單的主管簽名格）</label><select id="eUnit">' + policyOptions('保管單位', row, row['保管單位']) + '</select>' +
+        '<label for="eAppr">需主管簽核</label><select id="eAppr">' + policyOptions('需主管簽核', row, row['需主管簽核']) + '</select>' +
+        '<label for="eLevel">設備等級（損壞遺失時的預設處理方式）</label><select id="eLevel">' + policyOptions('設備等級', row, row['設備等級']) + '</select>'
       : '<p class="meta muted">規格、保管人、存放位置以學校清冊為準，請用匯入更新。清冊名稱有缺字錯字時，填「名稱修正」。</p>' +
         '<label for="eFix">名稱修正（留空＝用清冊名稱）</label><input id="eFix" value="' + esc(row['名稱修正']) + '" placeholder="' + esc(sourceName(type, row)) + '">' +
         '<label for="eLoc">目前位置（實際放的地方；清冊：' + esc(row['存放位置'] || '未填') + '）</label>' +
@@ -892,7 +922,7 @@ function editAsset(type, row, managers, done) {
         type, rowKey: importRowKey(type, row), version: row['版本'], reason: $('#eReason').value,
         changes: Object.assign(
           { 目前位置: $('#eLoc').value, 開放借用: $('#eOpen').value, 經管人: $('#eMgr').value, 備註: $('#eNote').value },
-          isItem ? { 系所編號: $('#eCode').value, 名稱: $('#eName').value, 規格: $('#eSpec').value } : { 名稱修正: $('#eFix').value },
+          isItem ? { 系所編號: $('#eCode').value, 名稱: $('#eName').value, 規格: $('#eSpec').value, 保管單位: $('#eUnit').value, 需主管簽核: $('#eAppr').value, 設備等級: $('#eLevel').value } : { 名稱修正: $('#eFix').value },
           $('#eAcc') ? { 配件: $('#eAcc').value } : {}),
       });
       dlg.close();
@@ -1097,7 +1127,35 @@ async function loadAssets(type, force) {
   if (!force && state.assets[type]) return state.assets[type];
   const data = await api('asset.list', { type });
   state.assets[type] = data;
+  rememberUnits(data);
   return data;
+}
+
+/** 後端有回傳單位清單時記下來（物品頁、編輯、批次修改、借用單列印用）。 */
+function rememberUnits(data) {
+  if (!data || !data.units) return;
+  state.units = data.units;
+  if (data.defaultUnit !== undefined) state.defaultUnit = data.defaultUnit;
+}
+
+/** 物品的保管單位、需主管簽核、設備等級（表格列；用預設的標示「預設」）。 */
+function itemPolicyRows(row, kv) {
+  const p = itemLoanPolicy(row, state.defaultUnit);
+  const d = (flag) => flag ? ' <span class="muted">（預設）</span>' : '';
+  return kv('保管單位', esc(unitLabel(state.units, p.unit)) + d(p.defaults.unit)) +
+    kv('需主管簽核', (p.needApproval ? '是' : '否') + d(p.defaults.approval)) + kv('設備等級', esc(p.level) + d(p.defaults.level));
+}
+
+/** 三個借用設定的下拉選單選項；第一個是空白＝用預設（顯示預設值）。 */
+function policyOptions(field, row, selected) {
+  const blank = Object.assign({}, row || {}, { 保管單位: '', 需主管簽核: '', 設備等級: '' });
+  const p = itemLoanPolicy(blank, state.defaultUnit);
+  const def = field === '保管單位' ? unitLabel(state.units, p.unit) : field === '需主管簽核' ? (p.needApproval ? '是' : '否') : p.level;
+  const opt = (v, label) => '<option value="' + esc(v) + '"' + (v === (selected || '') ? ' selected' : '') + '>' + esc(label) + '</option>';
+  const values = field === '保管單位'
+    ? (state.units || []).filter((u) => u['狀態'] === UNIT_ACTIVE || u['簡寫'] === selected).map((u) => [u['簡寫'], u['中文名稱'] + ' ' + u['簡寫'] + (u['狀態'] === UNIT_ACTIVE ? '' : '（已停用）')])
+    : (field === '需主管簽核' ? YES_NO : ITEM_LEVELS).map((v) => [v, v]);
+  return opt('', (row ? '預設：' : '回到預設') + (row ? def : '')) + values.map((v) => opt(v[0], v[1])).join('');
 }
 
 async function viewAssets(view) {
@@ -1193,6 +1251,7 @@ function drawAssetResults(type, data, ui) {
       '<a href="#/asset/' + prefix + '/' + encodeURIComponent(assetKey(type, r)) + '"><div><strong>' + title + '</strong></div>' +
       '<div class="meta">' + meta.filter(Boolean).map(esc).join('｜') + '</div>' +
       '<div class="row chips">' + statusChips(r) + (mgr ? '<span class="chip">經管：' + esc(mgr) + '</span>' : '') +
+      (type === 'ITEM' ? '<span class="chip">' + esc(itemLoanPolicy(r, data.defaultUnit).unit) + (itemLoanPolicy(r, data.defaultUnit).needApproval ? '・主管簽' : '') + '</span>' : '') +
       (nPhoto ? '<span class="chip">建檔照片 ' + nPhoto + '</span>' : '') + (inv.results ? inventoryChips(inv.results[assetKey(type, r)]) : '') +
       (inv.openCases[type + ':' + assetKey(type, r)] ? '<span class="chip bad">異常處理中</span>' : '') +
       (inv.loans[assetKey(type, r)] ? '<span class="chip ' + (inv.loans[assetKey(type, r)].overdue ? 'bad' : 'accent') + '">' + esc(inv.loans[assetKey(type, r)].id) +
@@ -1207,7 +1266,7 @@ function drawAssetResults(type, data, ui) {
     (list.length > ui.shown ? '<div class="center" style="margin-top:8px"><button type="button" id="lMore">再顯示 ' +
       Math.min(LIST_PAGE, list.length - ui.shown) + ' 筆（還有 ' + (list.length - ui.shown) + '）</button></div>' : '') + '</div>' +
     (canEdit ? '<div class="batchbar" id="batchBar"' + (ui.selected.size ? '' : ' hidden') + '>' +
-      '<select id="bField" aria-label="要改的欄位">' + (type === 'ITEM' ? ['系所編號'] : type === 'FIXED' ? ['建立系所物品'] : []).concat(ASSET_BATCH_FIELDS, ['名稱取代'])
+      '<select id="bField" aria-label="要改的欄位">' + (type === 'ITEM' ? ['系所編號'] : type === 'FIXED' ? ['建立系所物品'] : []).concat(batchFields(type), ['名稱取代'])
         .map((x) => '<option' + (x === ui.batchField ? ' selected' : '') + '>' + x + '</option>').join('') +
       '</select><span id="bValueBox" class="grow"></span><button class="primary" type="button" id="bGo">套用</button></div>' : '');
 
@@ -1245,6 +1304,10 @@ function drawAssetResults(type, data, ui) {
         '<datalist id="bLocs">' + distinctValues(data.rows, '位置').map((o) => '<option value="' + esc(o.value) + '">').join('') + '</datalist>';
       return;
     }
+    if (['保管單位', '需主管簽核', '設備等級'].indexOf(ui.batchField) !== -1) {
+      $('#bValueBox').innerHTML = '<select id="bValue" aria-label="改成">' + policyOptions(ui.batchField, null, '') + '</select>';
+      return;
+    }
     $('#bValueBox').innerHTML = '<select id="bValue" aria-label="改成">' + (ui.batchField === '開放借用'
       ? '<option value="是">是（開放借用）</option><option value="否">否（不外借）</option>'
       : managerOptions(data.managers, '', '<option value="">取消經管人</option>')) + '</select>';
@@ -1255,7 +1318,7 @@ function drawAssetResults(type, data, ui) {
     const field = $('#bField').value;
     const value = $('#bValue').value;
     const shown = field === '經管人' ? (value ? managerLabel(value, data.managers) : '（取消）')
-      : field === '目前位置' && !value.trim() ? '（回到清冊位置）' : value;
+      : field === '目前位置' && !value.trim() ? '（回到清冊位置）' : !value && ['保管單位', '需主管簽核', '設備等級'].indexOf(field) !== -1 ? '（回到預設）' : value;
     ev.target.disabled = true;
     if (field === '名稱取代') {
       try {
@@ -1671,7 +1734,8 @@ async function viewLoanPrint(view, params) {
   try {
     const data = await api('loan.get', { id: params[0] });
     const details = data.details.filter((d) => d['狀態'] !== DETAIL_VOID).map((d) => Object.assign({}, d, { '規格': d.item['規格'] }));
-    renderLoanSlip(view, { loan: loanForApplicant(data.loan, details), unit: data.unit }, false, '#/loans/' + encodeURIComponent(params[0]), '回借用單');
+    const loan = Object.assign(loanForApplicant(data.loan, details), { group: data.group });
+    renderLoanSlip(view, { loan, unit: data.unit, units: data.units }, false, '#/loans/' + encodeURIComponent(params[0]), '回借用單');
   } catch (e) {
     view.innerHTML = '<div class="card"><p>' + esc(e.message) + '</p></div>';
   }
@@ -1706,7 +1770,10 @@ function renderLoan(view, data) {
   };
   const head = '<h1>借用單 ' + esc(id) + '</h1><div class="row" style="margin:-4px 0 10px"><span class="chip accent">' + esc(l['狀態']) + '</span></div>' +
     '<div class="card"><table class="kv">' + kv('借用人', l['借用人姓名'] + '（' + l['學號或職號'] + '）') + kv('系所單位', l['系所單位']) +
-    kv('手機', l['手機']) + kv('Email', l['Email']) + kv('指導教授', l['指導教授']) + kv('用途', l['用途']) + kv('使用地點', l['使用地點']) +
+    kv('身分', l['身分']) + kv('手機', l['手機'] + (l['分機'] ? '　分機 ' + l['分機'] : '')) + kv('Email', l['Email']) + kv('指導教授', l['指導教授']) +
+    kv('用途', l['用途']) + kv('使用地點', l['使用地點']) +
+    kv('保管單位', l['保管單位'] ? unitLabel(data.units, l['保管單位']) + (l['需主管簽核'] === '是' ? '（需主管簽核：' + supervisorTitle(findUnit(data.units, l['保管單位'])).zh.replace('保管單位主管：', '') + '）' : '（不需主管簽核）') : '') +
+    ((data.group || []).length > 1 ? '<tr><th>同次申請</th><td>' + data.group.map((g) => g === id ? esc(g) : '<a href="#/loans/' + encodeURIComponent(g) + '">' + esc(g) + '</a>').join('、') + '</td></tr>' : '') +
     kv('預計期間', l['預計借出日'] + ' ～ ' + l['預計歸還日']) + kv('申請時間', l['申請時間']) + kv('借出時間', l['借出時間']) + kv('結案時間', l['結案時間']) + kv('備註', l['備註']) +
     '</table><div class="row" style="margin-top:8px"><a class="btn" href="#/loans/' + encodeURIComponent(id) + '/print">列印借用單</a></div></div>';
 
@@ -2196,6 +2263,9 @@ function createItemDialog(managers) {
     '<label for="nSpec">規格</label><input id="nSpec" placeholder="例：3 公尺">' +
     '<label for="nLoc">目前位置</label><input id="nLoc">' +
     '<label for="nMgr">經管人</label><select id="nMgr">' + managerOptions(managers, state.me.email, '<option value="">（未指定）</option>') + '</select>' +
+    '<label for="nUnit">保管單位</label><select id="nUnit">' + policyOptions('保管單位', {}, '') + '</select>' +
+    '<label for="nAppr">需主管簽核</label><select id="nAppr">' + policyOptions('需主管簽核', {}, '') + '</select>' +
+    '<label for="nLevel">設備等級</label><select id="nLevel">' + policyOptions('設備等級', {}, '') + '</select>' +
     '<label for="nCount">件數（同樣的東西一次建多件；有填系所編號時只能 1 件）</label><input id="nCount" type="number" min="1" max="200" value="1">' +
     '<label for="nNote">備註</label><input id="nNote">' +
     '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button>' +
@@ -2208,7 +2278,7 @@ function createItemDialog(managers) {
     ev.target.disabled = true;
     const def = {
       系所編號: $('#nCode').value, 名稱: $('#nName').value, 規格: $('#nSpec').value, 目前位置: $('#nLoc').value,
-      經管人: $('#nMgr').value, 備註: $('#nNote').value,
+      經管人: $('#nMgr').value, 備註: $('#nNote').value, 保管單位: $('#nUnit').value, 需主管簽核: $('#nAppr').value, 設備等級: $('#nLevel').value,
     };
     try {
       const rows = await api('item.create', { items: Array.from({ length: count }, () => def) });
@@ -2219,6 +2289,71 @@ function createItemDialog(managers) {
     } catch (e) {
       ev.target.disabled = false;
       toast(e.message, true);
+    }
+  };
+  dlg.showModal();
+}
+
+// ----- 保管單位 -----
+
+async function viewUnits(view) {
+  view.innerHTML = '<h1>保管單位</h1><p class="muted">載入中…</p>';
+  let data;
+  try { data = await api('unit.list', {}); } catch (e) {
+    view.innerHTML = '<h1>保管單位</h1><div class="card"><p>' + esc(e.message) + '</p></div><a class="btn" href="#/">回首頁</a>';
+    return;
+  }
+  rememberUnits(data);
+  const canEdit = can(state.me.role, 'unit.manage');
+  const parentOf = (u) => u['上層單位'] ? unitLabel(data.units, u['上層單位']) : '';
+  view.innerHTML = '<h1>保管單位</h1><div class="card"><p class="meta muted">系所物品的保管單位決定借用申請單由哪位主管簽（例：人工智慧學系 → 系主任 Chair）。' +
+    '一次申請含不同單位的物品會分成幾張。物品沒指定單位時用預設單位 <strong>' + esc(unitLabel(data.units, data.defaultUnit)) + '</strong>（在系統設定「預設保管單位」修改）。' +
+    '單位不能刪除；不再使用請停用，已指定的物品照常顯示。</p>' +
+    '<ul class="list">' + data.units.map((u, i) => '<li><div class="row spread"><strong>' + esc(u['中文名稱']) + ' <span class="code">' + esc(u['簡寫']) + '</span></strong>' +
+      '<span class="row">' + (u['狀態'] === UNIT_ACTIVE ? '' : '<span class="chip warn">停用</span>') +
+      '<span class="chip">物品 ' + ((data.counts || {})[u['簡寫']] || 0) + ' 件</span>' +
+      (canEdit ? '<button type="button" data-i="' + i + '">修改</button>' : '') + '</span></div>' +
+      '<div class="meta">' + [u['英文名稱'], '主管：' + u['主管職稱'] + (u['主管職稱英文'] ? ' ' + u['主管職稱英文'] : ''), parentOf(u) && '上層：' + parentOf(u)].filter(Boolean).map(esc).join('｜') +
+      '</div></li>').join('') + '</ul>' +
+    (canEdit ? '<div class="row" style="margin-top:10px"><button class="primary" type="button" id="uNew">新增單位</button></div>' : '<p class="meta muted">只有 Super 可以新增或修改。</p>') +
+    '</div><a class="btn" href="#/">回首頁</a>';
+  if (!canEdit) return;
+  $('#uNew').onclick = () => editUnit(null, data.units, () => viewUnits(view));
+  view.querySelectorAll('[data-i]').forEach((b) => { b.onclick = () => editUnit(data.units[+b.dataset.i], data.units, () => viewUnits(view)); });
+}
+
+function editUnit(u, units, done) {
+  const dlg = $('#dialog');
+  const form = $('#dialogForm');
+  const v = (k) => esc(u ? u[k] || '' : '');
+  const parents = units.filter((x) => !u || x['簡寫'] !== u['簡寫']);
+  form.innerHTML = '<h2>' + (u ? '修改 ' + esc(u['簡寫']) : '新增單位') + '</h2>' +
+    '<label for="uCode">簡寫（英文開頭英數字，例 DoAI；建立後不能改）</label><input id="uCode" maxlength="10" value="' + v('簡寫') + '"' + (u ? ' disabled' : '') + '>' +
+    '<label for="uZh">中文名稱</label><input id="uZh" maxlength="50" value="' + v('中文名稱') + '" placeholder="例：人工智慧學系">' +
+    '<label for="uEn">英文名稱</label><input id="uEn" maxlength="100" value="' + v('英文名稱') + '" placeholder="例：Department of Artificial Intelligence">' +
+    '<label for="uTitle">主管職稱</label><input id="uTitle" maxlength="20" value="' + v('主管職稱') + '" placeholder="例：系主任">' +
+    '<label for="uTitleEn">主管職稱英文</label><input id="uTitleEn" maxlength="50" value="' + v('主管職稱英文') + '" placeholder="例：Chair">' +
+    '<label for="uParent">上層單位</label><select id="uParent"><option value="">（無）</option>' + parents.map((x) =>
+      '<option value="' + esc(x['簡寫']) + '"' + (u && u['上層單位'] === x['簡寫'] ? ' selected' : '') + '>' + esc(x['中文名稱'] + ' ' + x['簡寫']) + '</option>').join('') + '</select>' +
+    '<label for="uState">狀態</label><select id="uState">' + UNIT_STATES.map((x) => '<option' + ((u ? u['狀態'] : UNIT_ACTIVE) === x ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>' +
+    '<div id="uErr" class="meta" style="color:var(--bad)"></div>' +
+    '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button class="primary" id="uSave" value="save">儲存</button></div>';
+  $('#uSave').onclick = async (ev) => {
+    ev.preventDefault();
+    const unit = { 簡寫: u ? u['簡寫'] : $('#uCode').value, 中文名稱: $('#uZh').value, 英文名稱: $('#uEn').value, 主管職稱: $('#uTitle').value,
+      主管職稱英文: $('#uTitleEn').value, 上層單位: $('#uParent').value, 狀態: $('#uState').value };
+    const check = validateUnit(unit, units, u ? u['簡寫'] : '');
+    if (!check.ok) { $('#uErr').innerHTML = check.errors.map(esc).join('<br>'); return; }
+    ev.target.disabled = true;
+    try {
+      await api('unit.save', { unit, originalCode: u ? u['簡寫'] : '', version: u ? u['版本'] : '' });
+      dlg.close();
+      toast('已儲存');
+      if (state.assets) delete state.assets.ITEM;
+      done();
+    } catch (e) {
+      ev.target.disabled = false;
+      $('#uErr').textContent = e.message;
     }
   };
   dlg.showModal();

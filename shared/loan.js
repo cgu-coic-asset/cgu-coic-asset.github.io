@@ -18,12 +18,19 @@ var DETAIL_VOID = '已作廢';
 var LOAN_MAX_ITEMS = 20;
 var LOAN_MAX_DAYS = 90;
 
-/** 申請表欄位（借用單分頁的欄名）與長度上限。 */
+/** 申請人身分：教職員沒有指導教授（申請單印「不適用 N/A」）。 */
+var LOAN_IDENTITY_STUDENT = '學生';
+var LOAN_IDENTITY_STAFF = '教職員';
+var LOAN_IDENTITIES = [LOAN_IDENTITY_STUDENT, LOAN_IDENTITY_STAFF];
+
+/** 申請表欄位（借用單分頁的欄名）與長度上限。指導教授學生必填、教職員不填（在 validateLoanRequest 檢查）。 */
 var LOAN_APPLICANT_FIELDS = [
+  { name: '身分', max: 4, required: true },
   { name: '借用人姓名', max: 50, required: true },
   { name: '學號或職號', max: 20, required: true },
   { name: '系所單位', max: 50, required: true },
   { name: '手機', max: 20, required: true },
+  { name: '分機', max: 10, required: false },
   { name: 'Email', max: 100, required: true },
   { name: '指導教授', max: 50, required: false },
   { name: '用途', max: 200, required: true },
@@ -78,6 +85,10 @@ function validateLoanRequest(input, today) {
     data[f.name] = v;
     if (f.required && !v) errors.push('請填寫' + f.name);
   });
+  if (data['身分'] && LOAN_IDENTITIES.indexOf(data['身分']) === -1) errors.push('身分請選學生或教職員');
+  if (data['身分'] === LOAN_IDENTITY_STAFF) data['指導教授'] = '';
+  if (data['身分'] === LOAN_IDENTITY_STUDENT && !data['指導教授']) errors.push('學生請填寫指導教授');
+  if (data['分機'] && !/^[0-9#\-]{1,10}$/.test(data['分機'])) errors.push('分機只能是數字');
   if (data['手機'] && !/^0\d{1,3}-?\d{6,8}$/.test(data['手機'].replace(/\s/g, ''))) errors.push('手機格式不正確（例：0912345678）');
   if (data['Email'] && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data['Email'])) errors.push('Email 格式不正確');
   if (data['學號或職號'] && !/^[A-Za-z0-9]{3,20}$/.test(data['學號或職號'])) errors.push('學號或職號只能是英數字');
@@ -102,7 +113,7 @@ function validateLoanRequest(input, today) {
 
 /** 借用單（含明細）給訪客看的版本：只留申請人自己填的欄位與明細的公開欄位。 */
 function loanForApplicant(loan, details) {
-  const keep = ['借用單號', '狀態', '申請時間', '結案時間'].concat(LOAN_APPLICANT_FIELDS.map(function (f) { return f.name; }));
+  const keep = ['借用單號', '狀態', '申請時間', '結案時間', '保管單位', '需主管簽核', '申請群組'].concat(LOAN_APPLICANT_FIELDS.map(function (f) { return f.name; }));
   const out = {};
   keep.forEach(function (k) { out[k] = loan[k] === undefined ? '' : loan[k]; });
   out.details = (details || []).map(function (d) {
@@ -276,6 +287,6 @@ if (typeof module !== 'undefined') {
     loanNotifyRecipients, loanMailContent,
     LOAN_LIMITS, botCheck, rateCheck, isApplicationExpired, applicationAgeDays,
     LOAN_APPLIED, LOAN_OUT, LOAN_RETURNED, LOAN_VOID, LOAN_OPEN_STATES, DETAIL_APPLIED, DETAIL_OUT, DETAIL_RETURNED, DETAIL_VOID,
-    LOAN_MAX_ITEMS, LOAN_MAX_DAYS, LOAN_APPLICANT_FIELDS, nextLoanId, isLoanOpen, normalizeDate, daysBetween, validateLoanRequest, loanForApplicant,
+    LOAN_MAX_ITEMS, LOAN_MAX_DAYS, LOAN_IDENTITY_STUDENT, LOAN_IDENTITY_STAFF, LOAN_IDENTITIES, LOAN_APPLICANT_FIELDS, nextLoanId, isLoanOpen, normalizeDate, daysBetween, validateLoanRequest, loanForApplicant,
   };
 }

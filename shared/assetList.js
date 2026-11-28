@@ -13,7 +13,7 @@ if (typeof module !== 'undefined' && typeof ASSET_TYPES === 'undefined') {
  */
 var ASSET_EDITABLE = ['名稱修正', '目前位置', '開放借用', '經管人', '備註', '配件'];
 /** 系所物品是系所自建的，名稱、規格、系所編號也能改。 */
-var ITEM_EDITABLE = ['系所編號', '名稱', '規格', '目前位置', '開放借用', '經管人', '備註'];
+var ITEM_EDITABLE = ['系所編號', '名稱', '規格', '目前位置', '開放借用', '經管人', '備註', '保管單位', '需主管簽核', '設備等級'];
 
 function editableFields(type) {
   return type === 'ITEM' ? ITEM_EDITABLE : ASSET_EDITABLE;
@@ -21,6 +21,12 @@ function editableFields(type) {
 var ASSET_OPEN_VALUES = ['是', '否'];
 /** 可以在清單勾選多筆一次修改的欄位（Admin、Super）。目前位置空白＝回到清冊位置。 */
 var ASSET_BATCH_FIELDS = ['目前位置', '經管人', '開放借用'];
+/** 系所物品另外可批次改借用設定（空白＝回到預設，見 shared/unit.js）。 */
+var ITEM_BATCH_FIELDS = ASSET_BATCH_FIELDS.concat(['保管單位', '需主管簽核', '設備等級']);
+
+function batchFields(type) {
+  return type === 'ITEM' ? ITEM_BATCH_FIELDS : ASSET_BATCH_FIELDS;
+}
 
 /**
  * 狀態：在庫、借出、停借、報廢（由借還、異常流程改變）。
@@ -172,7 +178,7 @@ function distinctValues(rows, field) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    ASSET_EDITABLE, ITEM_EDITABLE, editableFields, ASSET_OPEN_VALUES, ASSET_BATCH_FIELDS, assetStatus, isLendable, isMoved, displaySerial, assetKey,
+    ASSET_EDITABLE, ITEM_EDITABLE, editableFields, ASSET_OPEN_VALUES, ASSET_BATCH_FIELDS, ITEM_BATCH_FIELDS, batchFields, assetStatus, isLendable, isMoved, displaySerial, assetKey,
     nextShortCode, qrKey, assetName, sourceName, replaceNameFix, currentLocation, filterAssets, distinctValues,
   };
 }
