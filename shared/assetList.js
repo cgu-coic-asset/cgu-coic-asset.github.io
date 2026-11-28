@@ -15,6 +15,17 @@ var ASSET_EDITABLE = ['名稱修正', '目前位置', '開放借用', '經管人
 /** 系所物品是系所自建的，名稱、規格、系所編號也能改。 */
 var ITEM_EDITABLE = ['系所編號', '名稱', '規格', '目前位置', '開放借用', '經管人', '備註', '保管單位', '需主管簽核', '設備等級'];
 
+/**
+ * 圖示用的類型：fixed＝固定資產（含連結固定資產的系所物品）、custody＝保管品（含連結保管品的）、minor＝無帳耗材附件。
+ */
+function assetKind(type, row) {
+  if (type === 'FIXED') return 'fixed';
+  if (type === 'CUSTODY') return 'custody';
+  const r = row || {};
+  return r['資產編號'] ? 'fixed' : r['保管品鍵'] ? 'custody' : 'minor';
+}
+var ASSET_KIND_LABELS = { fixed: '固定資產', custody: '保管品', minor: '無帳耗材附件' };
+
 function editableFields(type) {
   return type === 'ITEM' ? ITEM_EDITABLE : ASSET_EDITABLE;
 }
@@ -178,7 +189,7 @@ function distinctValues(rows, field) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    ASSET_EDITABLE, ITEM_EDITABLE, editableFields, ASSET_OPEN_VALUES, ASSET_BATCH_FIELDS, ITEM_BATCH_FIELDS, batchFields, assetStatus, isLendable, isMoved, displaySerial, assetKey,
+    ASSET_EDITABLE, ITEM_EDITABLE, editableFields, ASSET_OPEN_VALUES, ASSET_BATCH_FIELDS, ITEM_BATCH_FIELDS, batchFields, assetKind, ASSET_KIND_LABELS, assetStatus, isLendable, isMoved, displaySerial, assetKey,
     nextShortCode, qrKey, assetName, sourceName, replaceNameFix, currentLocation, filterAssets, distinctValues,
   };
 }

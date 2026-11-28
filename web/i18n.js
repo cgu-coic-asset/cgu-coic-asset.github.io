@@ -1,0 +1,125 @@
+/**
+ * 前台中英文切換（M2-19）：訪客與保管人會用到的頁面（可借設備、申請、查詢、掃描、公開資產頁）。
+ * 管理頁維持中文（2026-11-28 決定：之後再說）。列印的借用單一律中英並陳。
+ * 用法：t('中文') 回傳目前語言的文字；t('可借 {0}／共 {1}', 3, 5) 以 {n} 帶入數字。找不到英文就用中文。
+ * 學校的正式名稱：College of Intelligent Computing（COIC）。
+ */
+
+const LANG_KEY = 'asset.lang';
+
+const EN = {
+  // 頂列、分頁列
+  '資產管理': 'Asset Management', '設備借用': 'Equipment Loans', '智慧運算學院': 'College of Intelligent Computing',
+  '首頁': 'Home', '掃描': 'Scan', '可借設備': 'Equipment', '返回': 'Back', '登出': 'Sign out', '登入': 'Sign in',
+  // 可借設備
+  '{0}可借設備': '{0} Equipment for Loan',
+  '選好數量後按下方「申請借用」，印出申請單找老師與主管簽名，再帶到系辦。': 'Choose quantities, tap “Apply” below, print the form, get it signed by your advisor and the unit head, then bring it to the department office.',
+  '查詢已申請的': 'Look up an application',
+  '搜尋名稱、規格、編號': 'Search name, model or number', '搜尋設備': 'Search equipment', '掃描 QR': 'Scan QR',
+  '全部': 'All', '現在可借': 'Available now', '顯示': 'Show',
+  '可借 {0}／共 {1}': '{0} of {1} available', '目前不能借（共 {0}）': 'Unavailable ({0} total)',
+  '少借一件 {0}': 'One fewer {0}', '多借一件 {0}': 'One more {0}',
+  '沒有符合的設備。': 'No matching equipment.', '目前沒有開放借用的設備。': 'No equipment is open for loan right now.',
+  '已選 {0} 件': '{0} selected', '申請借用': 'Apply', '請先選要借的件數': 'Choose at least one item first',
+  '載入中…': 'Loading…',
+  '管理者與保管人請按右上角登入。': 'Staff and custodians: sign in at the top right.',
+  '您的帳號尚未開通，請聯絡系辦。': 'Your account is not activated yet. Please contact the department office.',
+  固定資產: 'Fixed asset', 保管品: 'Custody item', 無帳耗材附件: 'Accessory / consumable', 系所物品: 'Department item',
+  // 借用狀態（後端值）
+  可借用: 'Available', 借出中: 'On loan', 暫停借用: 'Suspended', 不開放借用: 'Not for loan', 已有人申請: 'Requested',
+  申請中: 'Applied', 已歸還: 'Returned', 已作廢: 'Cancelled',
+  // 申請表
+  '申請借用（{0} 件）': 'Apply ({0} items)', '借用物品（{0} 件）': 'Items ({0})', '修改選擇': 'Change selection', '還沒有選物品。': 'No items selected yet.',
+  '到可借設備選物品': 'Choose equipment',
+  身分: 'Status', 學生: 'Student', 教職員: 'Faculty / Staff', 借用人姓名: 'Name', 學號或職號: 'Student / Staff ID', 系所單位: 'Department',
+  手機: 'Mobile', 分機: 'Extension', 指導教授: 'Advisor', 用途: 'Purpose', 使用地點: 'Location of use', 預計借出日: 'Loan date',
+  預計歸還日: 'Return date', 備註: 'Notes', '（選填）': ' (optional)', '指導教授（學生必填）': 'Advisor (required for students)',
+  '送出後會產生借用單號，請印出（或存 PDF），找指導教授與保管單位主管簽名後帶到系辦。物品屬於不同保管單位時會分成幾張，每張各找一位主管簽。資料只用於本次借用管理。':
+    'After submitting you get a loan number. Print the form (or save as PDF), have it signed by your advisor and the head of the custodial unit, then bring it to the department office. Items from different units are split into separate forms, each signed by that unit’s head. Your data is used only to manage this loan.',
+  送出申請: 'Submit', 網站: 'Website',
+  // 送出後、查詢
+  '已送出申請。': 'Application submitted.',
+  '借用單號 {0}': 'Loan number {0}',
+  '（物品屬於不同保管單位，分成 {0} 張，每張各找一位主管簽名）': ' (items belong to different custodial units, so there are {0} forms, each signed by that unit’s head)',
+  '。請按「列印借用單」印出或存成 PDF，簽好後帶到系辦借出。之後可用單號與手機在「查詢借用單」再印一次。': '. Tap “Print” to print or save as PDF, get it signed and bring it to the office. You can reprint it later with the loan number and your mobile number.',
+  列印借用單: 'Print', 回可借設備: 'Back to equipment', 查詢借用單: 'Look up a loan',
+  '借用單號（例 L20261116-01）': 'Loan number (e.g. L20261116-01)', '申請時填的手機': 'Mobile number used when applying', 查詢: 'Look up',
+  // 公開資產頁、掃描
+  類型: 'Type', 編號: 'Number', 規格: 'Model', 單位: 'Unit', '（未編號）': '(no number)', 代表照片: 'Photo',
+  '找不到這個編號，請確認 QR 貼紙是否正確。': 'Number not found. Please check the QR label.',
+  '這件設備開放借用，請到「可借設備」申請。': 'This item can be borrowed. Apply from the Equipment page.',
+  再掃一件: 'Scan another', 回首頁: 'Home',
+  '管理者請按右上角登入，登入後會直接進入這件的管理頁。': 'Staff: sign in at the top right to open the management page for this item.',
+  '掃描 QR 貼紙': 'Scan a QR label', '正在開啟相機…': 'Opening camera…', 或輸入編號: 'Or enter a number',
+  '資產編號、保管品 QR碼、系所編號（CB-001）': 'Asset number, custody QR code or item number (CB-001)',
+  '這個瀏覽器不支援相機，請用手機相機 App 掃描，或在下方輸入編號。': 'This browser cannot use the camera. Scan with your phone’s camera app or enter the number below.',
+  '無法開啟相機（{0}）。請用手機相機 App 掃描，或在下方輸入編號。': 'Cannot open the camera ({0}). Scan with your phone’s camera app or enter the number below.',
+  沒有允許使用相機: 'camera permission denied',
+  '無法載入掃描元件，請在下方輸入編號。': 'Cannot load the scanner. Please enter the number below.',
+  '把要掃的那一張 QR 放在白框中間（同一張紙上有多張貼紙時，只認框內的）。': 'Put the QR code inside the white frame (only the one inside the frame is read).',
+  '這不是本系統的 QR 貼紙：{0}': 'Not a QR label from this system: {0}', '這不是本系統的 QR 貼紙': 'Not a QR label from this system', 看不懂這個編號: 'Unrecognized number',
+  // 訊息（前後端檢查）
+  '身分請選學生或教職員': 'Choose Student or Faculty / Staff', '學生請填寫指導教授': 'Students must enter an advisor', '分機只能是數字': 'Extension must be digits',
+  '手機格式不正確（例：0912345678）': 'Invalid mobile number (e.g. 0912345678)', 'Email 格式不正確': 'Invalid email',
+  '學號或職號只能是英數字': 'ID must be letters and digits only', '預計借出日格式不正確': 'Invalid loan date', '預計歸還日格式不正確': 'Invalid return date',
+  '預計借出日不能早於今天': 'Loan date cannot be earlier than today', '預計歸還日不能早於借出日': 'Return date cannot be earlier than loan date',
+  '請至少選一件物品': 'Choose at least one item', '無法送出，請重新整理後再試': 'Could not submit. Please reload and try again.',
+  '請確認資料後再按一次送出': 'Please check your details and tap Submit again.',
+  '目前申請太多，請稍後再試或洽系辦': 'Too many applications right now. Please try later or contact the office.',
+  '找不到這張借用單，請確認單號與手機': 'Loan not found. Please check the loan number and mobile number.',
+  '無法連線，請確認網路後再試': 'Cannot connect. Please check your network and try again.',
+};
+
+/** 有變數的訊息（後端或 shared 檢查產生）：中文樣式 → 英文。 */
+const EN_PATTERNS = [
+  [/^請填寫(.+)$/, (m) => 'Please enter ' + (EN[m[1]] || m[1])],
+  [/^借用最多 (\d+) 天$/, (m) => 'Loans are limited to ' + m[1] + ' days'],
+  [/^一張借用單最多 (\d+) 件$/, (m) => 'At most ' + m[1] + ' items per loan'],
+  [/^(.+) 目前不能借，請重新整理清單$/, (m) => m[1] + ' is no longer available. Please reload the list.'],
+  [/^(.+) 已有人申請，請改選其他件$/, (m) => m[1] + ' has already been requested. Please choose another.'],
+  [/^找不到物品 (.+)，請重新整理清單$/, (m) => 'Item ' + m[1] + ' not found. Please reload the list.'],
+  [/^同一手機或 Email 一小時內最多送出 (\d+) 張，請稍後再試$/, (m) => 'At most ' + m[1] + ' applications per hour from the same mobile or email. Please try later.'],
+  [/^您已有 (\d+) 張申請中的借用單，請先到系辦借出或等候作廢$/, (m) => 'You already have ' + m[1] + ' pending applications. Please collect them at the office or wait for them to expire.'],
+];
+
+function detectLang() {
+  let v = null;
+  try { v = localStorage.getItem(LANG_KEY); } catch (e) { /* 私密瀏覽 */ }
+  if (v === 'zh' || v === 'en') return v;
+  return /^zh\b/i.test(navigator.language || 'zh') ? 'zh' : 'en';
+}
+
+let currentLang = detectLang();
+
+/** 目前是否顯示英文（管理者一律中文）。 */
+function isEn() {
+  return currentLang === 'en' && !(typeof state !== 'undefined' && state.me && can(state.me.role, 'asset.view'));
+}
+
+function setLang(lang) {
+  currentLang = lang === 'en' ? 'en' : 'zh';
+  try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) { /* 私密瀏覽 */ }
+}
+
+function t(zh) {
+  const args = Array.prototype.slice.call(arguments, 1);
+  let s = isEn() && EN[zh] !== undefined ? EN[zh] : zh;
+  args.forEach((a, i) => { s = s.split('{' + i + '}').join(a); });
+  return s;
+}
+
+/** 前後端訊息翻成英文（多則以「；」或換行分隔）；認不得的維持中文。 */
+function tMsg(msg) {
+  if (!isEn()) return msg;
+  return String(msg || '').split(/；|\n/).map((part) => {
+    const p = part.trim();
+    if (EN[p] !== undefined) return EN[p];
+    for (const [re, fn] of EN_PATTERNS) { const m = p.match(re); if (m) return fn(m); }
+    return p;
+  }).join('; ');
+}
+
+/** 中英並陳（列印的表單用）：「借用人姓名 Name」。 */
+function bi(zh) {
+  return EN[zh] ? zh + ' <span class="en">' + EN[zh] + '</span>' : zh;
+}

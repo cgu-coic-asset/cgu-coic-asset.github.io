@@ -123,3 +123,12 @@ test('保管品 QR 短碼：6 位數接續；有短碼就用短碼', () => {
   assert.strictEqual(q('CUSTODY', { 保管品鍵: 'D000000256-A1' }), 'D000000256-A1');
   assert.strictEqual(q('FIXED', { 資產編號: '0351360284' }), '0351360284');
 });
+
+test('圖示類型：固定資產、保管品、無帳耗材', () => {
+  const { assetKind } = require('./assetList.js');
+  assert.strictEqual(assetKind('FIXED', {}), 'fixed');
+  assert.strictEqual(assetKind('CUSTODY', {}), 'custody');
+  assert.strictEqual(assetKind('ITEM', { 資產編號: 'X' }), 'fixed');
+  assert.strictEqual(assetKind('ITEM', { 保管品鍵: 'P' }), 'custody');
+  assert.strictEqual(assetKind('ITEM', {}), 'minor');
+});

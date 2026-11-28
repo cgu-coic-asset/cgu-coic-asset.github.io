@@ -61,7 +61,7 @@ test('給申請人看的借用單不含系統欄位', () => {
 test('防機器人：隱藏欄位有值、填太快、沒有時間都擋', () => {
   assert.strictEqual(L.botCheck({ hp: '', elapsed: 30 }), '');
   assert.ok(L.botCheck({ hp: 'http://spam', elapsed: 30 }));
-  assert.ok(L.botCheck({ hp: '', elapsed: 2 }));
+  assert.strictEqual(L.botCheck({ hp: '', elapsed: 2 }), '請確認資料後再按一次送出');
   assert.ok(L.botCheck({}));
 });
 

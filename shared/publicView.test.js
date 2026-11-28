@@ -20,10 +20,10 @@ test('公開借用狀態', () => {
 
 test('固定資產：只帶公開欄位，不含保管人、位置、價值、序號、經管人、備註', () => {
   const p = publicAsset('FIXED', FIXED_ROW);
-  assert.deepStrictEqual(Object.keys(p).sort(), ['code', 'key', 'label', 'lendable', 'loan', 'name', 'qr', 'spec', 'type'].sort());
+  assert.deepStrictEqual(Object.keys(p).sort(), ['code', 'key', 'kind', 'label', 'lendable', 'loan', 'name', 'qr', 'spec', 'type'].sort());
   assert.deepStrictEqual(p, {
     type: 'FIXED', label: '固定資產', key: '0343360037', qr: 'F0343360037', code: '0343360037',
-    name: '筆記型電腦', spec: 'ASUS X515', loan: '可借用', lendable: true,
+    name: '筆記型電腦', spec: 'ASUS X515', loan: '可借用', lendable: true, kind: 'fixed',
   });
   const text = JSON.stringify(p);
   ['王小明', 'A01', '301', '30000', 'SN123', 'P001', 'admin@', '內部備註'].forEach((s) => assert.ok(text.indexOf(s) === -1, '外洩 ' + s));

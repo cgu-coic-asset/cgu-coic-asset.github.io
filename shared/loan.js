@@ -127,13 +127,15 @@ var LOAN_LIMITS = { perContactPerHour: 3, globalPerHour: 30, minFillSeconds: 5, 
 
 /**
  * 防機器人檢查。meta：{ hp（隱藏欄位，人不會填）, elapsed（表單開啟到送出的秒數） }。
- * 回傳錯誤訊息或空字串；訊息不透露是哪一項。
+ * 回傳錯誤訊息或空字串。隱藏欄位被填的訊息不透露原因；填太快的請對方確認後再送（不提秒數）。
  */
 function botCheck(meta) {
   const m = meta || {};
   if (String(m.hp || '').trim()) return '無法送出，請重新整理後再試';
   const t = Number(m.elapsed);
-  if (!isFinite(t) || t < LOAN_LIMITS.minFillSeconds) return '無法送出，請重新整理後再試';
+  if (!isFinite(t)) return '無法送出，請重新整理後再試';
+  // 自動填入很快就填完的真人也會碰到：請他確認後再送一次（不透露秒數）
+  if (t < LOAN_LIMITS.minFillSeconds) return '請確認資料後再按一次送出';
   return '';
 }
 

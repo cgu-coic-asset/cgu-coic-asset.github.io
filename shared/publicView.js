@@ -13,6 +13,7 @@ if (typeof module !== 'undefined' && typeof ASSET_TYPES === 'undefined') {
   var assetKey = require('./assetList.js').assetKey;
   var qrKey = require('./assetList.js').qrKey;
   var compareItemCodes = require('./item.js').compareItemCodes;
+  var assetKind = require('./assetList.js').assetKind;
 }
 
 /** 公開顯示的借用狀態：可借用／借出中／暫停借用（停借、報廢）／不開放借用。 */
@@ -47,6 +48,7 @@ function publicAsset(type, row) {
     spec: publicSpec(type, row),
     loan: publicLoanStatus(row),
     lendable: isLendable(row),
+    kind: assetKind(type, row), // 圖示用：fixed／custody／minor（不是個資）
   };
 }
 
@@ -90,7 +92,7 @@ function groupPublicItems(list) {
   const groups = {};
   (list || []).forEach(function (a) {
     const k = a.name + '\n' + a.spec;
-    const g = groups[k] || (groups[k] = { name: a.name, spec: a.spec, total: 0, lendable: 0, out: 0, photoId: '', items: [] });
+    const g = groups[k] || (groups[k] = { name: a.name, spec: a.spec, kind: a.kind || 'minor', total: 0, lendable: 0, out: 0, photoId: '', items: [] });
     g.total++;
     if (a.lendable) g.lendable++;
     if (a.loan === '借出中') g.out++;

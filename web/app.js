@@ -29,6 +29,16 @@ function esc(v) {
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+/** 圖示：index.html 的 SVG sprite。small＝18px。 */
+function icon(name, small) {
+  return '<svg class="i' + (small ? ' s' : '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+}
+
+/** 類型圖示（fixed／custody／minor，見 shared/assetList.js assetKind）。 */
+function kindIcon(kind) {
+  return '<svg class="i" aria-hidden="true"><use href="#t-' + (kind || 'minor') + '"/></svg>';
+}
+
 let toastTimer;
 function toast(msg, bad) {
   const el = $('#toast');
@@ -135,15 +145,17 @@ function renderWho() {
   const me = state.me;
   if (me.loggedIn) {
     const roleChip = me.role === ROLE_GUEST ? '' : '<span class="chip accent" title="' + esc(ROLE_LABELS[me.role]) + '">' + esc(me.role) + '</span>';
+    // 管理者在「更多」登出；其他人頂列留登出鍵
+    const withOut = !can(me.role, 'asset.view');
     box.innerHTML = '<span class="name">' + esc(me.name || me.email) + '</span>' + roleChip +
-      '<button type="button" id="signOut">登出</button>';
-    $('#signOut').onclick = signOut;
+      (withOut ? '<button type="button" id="signOut">' + t('登出') + '</button>' : '');
+    if (withOut) $('#signOut').onclick = signOut;
     return;
   }
   box.innerHTML = '<div id="gisButton"></div>';
   if (window.google && google.accounts) {
     google.accounts.id.renderButton($('#gisButton'), {
-      theme: 'outline', size: 'medium', text: 'signin', shape: 'pill', locale: 'zh-TW',
+      theme: 'outline', size: 'medium', text: 'signin', shape: 'pill', locale: isEn() ? 'en' : 'zh-TW',
     });
   }
 }
@@ -180,6 +192,7 @@ const routes = [
   { re: /^#\/import$/, view: viewImport, perm: 'asset.import' },
   { re: /^#\/assets$/, view: viewAssets, perm: 'asset.view' },
   { re: /^#\/units$/, view: viewUnits, perm: 'asset.view' },
+  { re: /^#\/more$/, view: viewMore },
 ];
 
 function render() {
@@ -188,6 +201,7 @@ function render() {
   state.viewSeq = (state.viewSeq || 0) + 1;
   const hash = location.hash || '#/';
   const view = $('#view');
+  renderChrome(hash);
   for (const r of routes) {
     const m = hash.match(r.re);
     if (!m) continue;
@@ -206,64 +220,154 @@ function render() {
 
 // ---------- 頁面 ----------
 
-function tile(href, title, sub, ready) {
-  return '<a class="tile' + (ready ? '' : ' disabled') + '" href="' + href + '"><strong>' + esc(title) +
-    '</strong><span>' + esc(ready ? sub : '即將推出') + '</span></a>';
+// ----- 選單、頂列、分頁列 -----
+
+/**
+ * 全部功能（首頁與「更多」共用）。group：main＝常用大磁磚、docs＝文件與資料、settings＝設定（帳號、系統）。
+ * show(me)：誰看得到。
+ */
+const MENU = [
+  { href: '#/loans', title: '借用', sub: '申請、借出、歸還', icon: 'swap', group: 'main', show: (me) => can(me.role, 'loan.manage') },
+  { href: '#/inventory', title: '盤點', sub: '批次、進度、未盤清單', icon: 'check', group: 'main', show: (me) => can(me.role, 'inventory.record') },
+  { href: '#/assets', title: '資產清單', sub: '查詢、編輯、經管人', icon: 'list', group: 'main', show: (me) => can(me.role, 'asset.view') },
+  { href: '#/managed', title: '我經管的', sub: '借出、在庫、點數差異', icon: 'user', group: 'main', show: (me) => can(me.role, 'asset.view') },
+  { href: '#/mine', title: '我名下的財產', sub: '查看、自行盤點', icon: 'user', group: 'main', show: (me) => me.role === ROLE_USER || (can(me.role, 'asset.view') && (me.codes || []).length > 0) },
+  { href: '#/scan', title: '掃描 QR', sub: '查看設備資訊', icon: 'scan', group: 'main', show: (me) => me.role === ROLE_USER },
+  { href: '#/public', title: '可借設備', sub: '訪客看到的畫面', icon: 'box', group: 'main', show: (me) => me.role === ROLE_USER },
+  { href: '#/cases', title: '異常案件', sub: '登記、Super 結案', icon: 'alert', group: 'docs', show: (me) => can(me.role, 'case.open') },
+  { href: '#/selfcheck', title: '盤點資料表', sub: '資產自主盤點，每件一頁列印', icon: 'doc', group: 'docs', show: (me) => can(me.role, 'asset.view') },
+  { href: '#/import', title: '匯入學校清冊', sub: 'Excel', icon: 'upload', group: 'docs', show: (me) => can(me.role, 'asset.import') },
+  { href: '#/public', title: '可借設備', sub: '訪客看到的畫面', icon: 'box', group: 'docs', show: (me) => can(me.role, 'asset.view') },
+  { href: '#/admins', title: '帳號', sub: 'Super、Admin、User', icon: 'users', group: 'settings', show: (me) => can(me.role, 'admin.manage') },
+  { href: '#/admins', title: 'User 帳號', sub: '綁定保管人代號', icon: 'users', group: 'settings', show: (me) => me.role === ROLE_ADMIN },
+  { href: '#/units', title: '保管單位', sub: '單位、主管職稱（申請單簽名格）', icon: 'org', group: 'settings', show: (me) => can(me.role, 'admin.manage') },
+  { href: '#/system', title: '系統維運', sub: '備份、NAS、容量、清理、遮蔽', icon: 'gear', group: 'settings', show: (me) => can(me.role, 'system.manage') },
+  { href: '#/logs', title: '操作紀錄', sub: '查詢 LOG、匯出', icon: 'history', group: 'settings', show: (me) => can(me.role, 'log.view') },
+];
+const MENU_GROUPS = { docs: '文件與資料', settings: '設定' };
+
+function menuFor(group) {
+  return MENU.filter((m) => m.group === group && m.show(state.me));
+}
+
+function tile(m) {
+  return '<a class="tile" href="' + m.href + '"><span class="ic">' + icon(m.icon) + '</span><span class="tx"><strong>' + esc(m.title) +
+    '</strong><span class="sub">' + esc(m.sub) + '</span></span></a>';
+}
+
+function menuRows(items) {
+  return items.length ? '<nav class="rows">' + items.map((m) => '<a href="' + m.href + '">' + '<span class="ic">' + icon(m.icon, true) + '</span>' +
+    '<span class="tx">' + esc(m.title) + '<small>' + esc(m.sub) + '</small></span><span class="chev">' + icon('chev', true) + '</span></a>').join('') + '</nav>' : '';
+}
+
+/** 底部分頁列（手機）／左側選單（桌機）的項目；訪客、未開通沒有。 */
+function tabItems() {
+  const me = state.me;
+  if (can(me.role, 'asset.view')) {
+    return [
+      { href: '#/', label: '首頁', icon: 'home', match: /^#?\/?$/ },
+      { href: '#/loans', label: '借用', icon: 'swap', match: /^#\/(loans|apply|loan)\b/ },
+      { href: '#/scan', label: '掃描', icon: 'scan', match: /^#\/scan/, scan: true },
+      { href: '#/assets', label: '清單', icon: 'list', match: /^#\/(assets|asset)\b/ },
+      { href: '#/more', label: '更多', icon: 'more', match: /^#\/(more|inventory|managed|selfcheck|cases|import|admins|units|system|logs|fixed|mine)\b/ },
+    ];
+  }
+  if (me.role === ROLE_USER) {
+    return [
+      { href: '#/', label: '首頁', icon: 'home', match: /^#?\/?$/ },
+      { href: '#/scan', label: '掃描', icon: 'scan', match: /^#\/scan/, scan: true },
+      { href: '#/public', label: '可借設備', icon: 'box', match: /^#\/(public|apply|loan)\b/ },
+    ];
+  }
+  return [];
+}
+
+/** 每次換頁更新頂列（返回鍵、學院名稱）與分頁列。 */
+function renderChrome(hash) {
+  const brand = (state.config && state.config.brand) || {};
+  const staff = can(state.me.role, 'asset.view');
+  document.documentElement.lang = isEn() ? 'en' : 'zh-Hant';
+  $('#brandText').innerHTML = esc(staff ? brand.title || '資產管理' : t('設備借用')) + '<small>' + esc(t(brand.unit || '智慧運算學院')) + '</small>';
+  $('#back').setAttribute('aria-label', t('返回'));
+  // 中英切換只給前台（訪客、保管人）；按鈕顯示另一個語言
+  const lb = $('#langBtn');
+  lb.hidden = staff;
+  lb.textContent = isEn() ? '中文' : 'EN';
+  lb.lang = isEn() ? 'zh-Hant' : 'en';
+  lb.setAttribute('aria-label', isEn() ? '切換成中文' : 'Switch to English');
+  const home = /^#?\/?$/.test(hash) || (!state.me.loggedIn && /^#\/public$/.test(hash));
+  $('#back').hidden = home;
+  const tabs = tabItems();
+  const bar = $('#tabbar');
+  bar.hidden = !tabs.length;
+  document.body.classList.toggle('has-tabbar', tabs.length > 0);
+  bar.innerHTML = tabs.map((x) => '<a href="' + x.href + '"' + (x.match.test(hash) ? ' aria-current="page"' : '') + '>' +
+    (x.scan ? '<span class="scanbtn">' + icon(x.icon) + '</span>' : icon(x.icon)) + esc(t(x.label)) + '</a>').join('');
+}
+
+/** 返回：站內有上一頁就回上一頁，否則回首頁。 */
+function goBack() {
+  if (state.navCount > 1) {
+    state.navCount -= 2; // 返回觸發的 hashchange 會再加一
+    history.back();
+  } else location.hash = '#/';
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 11 ? '早安' : h < 14 ? '午安' : h < 18 ? '午安' : '晚安';
 }
 
 function viewHome(view) {
   const me = state.me;
   const role = me.role;
-  const hasCodes = (me.codes || []).length > 0;
-  let html = '';
-  if (can(role, 'asset.view')) {
-    html += '<div id="sysAlerts"></div><div id="reminders"></div><h1>工作選單</h1><div class="grid">' +
-      tile('#/scan', '掃描 QR', '查看、盤點、借出', true) +
-      tile('#/assets', '資產清單', '查詢、編輯、經管人', true) +
-      tile('#/inventory', '盤點', '批次、進度、未盤清單', true) +
-      tile('#/loans', '借用', '申請、借出、歸還', true) +
-      tile('#/managed', '我經管的', '借出、在庫、點數差異', true) +
-      tile('#/selfcheck', '盤點資料表', '資產自主盤點，每件一頁列印', true) +
-      tile('#/import', '匯入', '學校清冊 Excel', true) +
-      tile('#/public', '可借設備', '公開頁（訪客看到的）', true) +
-      tile('#/cases', '異常案件', '登記、Super 結案', true) +
-      (hasCodes ? tile('#/mine', '我名下的財產', '保管人代號 ' + me.codes.join('、'), true) : '') +
-      (role === ROLE_ADMIN ? tile('#/admins', 'User 帳號', '綁定保管人代號', true) : '') +
-      '</div>';
-    if (can(role, 'admin.manage')) {
-      html += '<h1 style="margin-top:20px">系統（Super）</h1><div class="grid">' +
-        tile('#/admins', '帳號', 'Super、Admin、User', true) +
-        tile('#/system', '系統維運', '備份、NAS、容量、清理、遮蔽', true) +
-        tile('#/logs', '操作紀錄', '查詢 LOG、匯出', true) +
-        tile('#/units', '保管單位', '單位、主管職稱（申請單簽名格）', true) +
-        '</div>';
-    }
-  } else if (role === ROLE_USER) {
-    html += '<h1>我的財產</h1><div class="grid">' +
-      tile('#/mine', '我名下的財產', hasCodes ? '保管人代號 ' + me.codes.join('、') : '尚未綁定保管人代號', true) +
-      tile('#/mine', '自行盤點', '盤點期間在「我名下的財產」操作', true) +
-      tile('#/scan', '掃描 QR', '查看設備資訊', true) +
-      tile('#/public', '可借設備', '公開頁', true) +
-      '</div>';
-  } else {
+  if (!me.loggedIn || role === ROLE_GUEST) {
     view.innerHTML = '';
-    viewPublicList(view, [], me.loggedIn ? '您的帳號尚未開通，請聯絡系辦。' : '管理者與保管人請按右上角登入。');
+    viewPublicList(view, [], t(me.loggedIn ? '您的帳號尚未開通，請聯絡系辦。' : '管理者與保管人請按右上角登入。'));
     return;
   }
-  view.innerHTML = html;
+  const staff = can(role, 'asset.view');
+  const main = menuFor('main');
+  view.innerHTML = '<div class="hello">' + greeting() + '，' + esc(me.name || me.email) + '</div>' +
+    (staff ? '<div id="sysAlerts"></div><div class="kpis" id="kpis">' +
+      ['申請待借出', '逾期未還', '異常處理中'].map((t) => '<span class="kpi"><b>…</b><span>' + t + '</span></span>').join('') + '</div><div id="reminders"></div>' : '') +
+    (main.length ? '<h3 class="sec">' + (staff ? '常用' : '我的財產') + '</h3><div class="grid">' + main.map(tile).join('') + '</div>' : '') +
+    Object.keys(MENU_GROUPS).map((g) => {
+      const items = menuFor(g);
+      return items.length ? '<h3 class="sec">' + MENU_GROUPS[g] + '</h3>' + menuRows(items) : '';
+    }).join('');
   if (can(role, 'loan.manage')) loadReminders();
   if (can(role, 'system.manage')) loadSystemAlerts();
+}
+
+/** 「更多」：全部功能清單與登出。 */
+function viewMore(view) {
+  const me = state.me;
+  if (!me.loggedIn) { location.hash = '#/'; return; }
+  view.innerHTML = '<h1>更多</h1>' + ['main'].concat(Object.keys(MENU_GROUPS)).map((g) => {
+    const items = menuFor(g);
+    return items.length ? '<h3 class="sec">' + (MENU_GROUPS[g] || '常用') + '</h3>' + menuRows(items) : '';
+  }).join('') +
+    '<h3 class="sec">帳號</h3><div class="rows"><a href="#/more" id="moreOut"><span class="ic">' + icon('logout', true) + '</span><span class="tx">登出<small>' +
+    esc(me.email) + '・' + esc(ROLE_LABELS[me.role] || me.role) + '</small></span></a></div>';
+  $('#moreOut').onclick = (ev) => { ev.preventDefault(); signOut(); };
 }
 
 /** 首頁提醒：申請中太久、逾期未還。 */
 async function loadReminders() {
   let r;
   try { r = await api('loan.reminders'); } catch (e) { return; }
+  const k = $('#kpis');
+  if (k && r.counts) {
+    const c = r.counts;
+    const card = (n, label, href, tone) => '<a class="kpi' + (n ? ' ' + tone : '') + '" href="' + href + '"><b>' + n + '</b><span>' + label + '</span></a>';
+    k.innerHTML = card(c.applied, '申請待借出', '#/loans', 'warn') + card(c.overdue, '逾期未還', '#/loans', 'bad') + card(c.openCases, '異常處理中', '#/cases', 'bad');
+  } else if (k) k.remove(); // 舊版後端沒有統計
   const box = $('#reminders');
   if (!box || (!r.stale.length && !r.overdue.length)) return;
   const item = (x, text) => '<li><a href="#/loans/' + encodeURIComponent(x.id) + '"><strong>' + esc(x.id) + ' ' + esc(x.name) + '</strong></a>' +
     '<div class="meta">' + text + '｜' + esc(x.phone) + '</div></li>';
-  box.innerHTML = '<div class="card"><h2>待處理</h2><ul class="list">' +
+  box.innerHTML = '<h3 class="sec">待處理</h3><div class="card"><ul class="list">' +
     r.overdue.map((x) => item(x, '<span class="chip bad">逾期 ' + x.days + ' 天</span> 預計歸還 ' + esc(x.due))).join('') +
     r.stale.map((x) => item(x, '<span class="chip warn">申請中 ' + x.days + ' 天</span> 預計借出 ' + esc(x.from))).join('') + '</ul></div>';
 }
@@ -272,57 +376,65 @@ async function loadReminders() {
 
 /** 免登入的可借設備清單：只有開放借用的系所物品，欄位由 shared/publicView.js 決定。 */
 async function viewPublicList(view, params, note) {
-  view.innerHTML = '<h1>可借設備</h1><p class="muted">載入中…</p>';
+  view.innerHTML = '<h1>' + t('可借設備') + '</h1><p class="muted">' + t('載入中…') + '</p>';
   let data;
   try {
     data = await api('public.list');
   } catch (e) {
-    view.innerHTML = '<h1>可借設備</h1><div class="card"><p>' + esc(e.message) + '</p></div>';
+    view.innerHTML = '<h1>' + t('可借設備') + '</h1><div class="card"><p>' + esc(tMsg(e.message)) + '</p></div>';
     return;
   }
   const groups = groupPublicItems(data.items);
-  view.innerHTML = '<h1>' + esc(data.unit ? data.unit + ' ' : '') + '可借設備</h1>' +
-    '<p class="meta muted">' + esc(note || '') + (note ? ' ' : '') + '在想借的設備填件數，按下方「申請借用」填表，送出後印出借用單到系辦借出。' +
-    '已申請過的請到 <a href="#/loan">查詢借用單</a>。</p>' +
-    '<div class="row" style="margin-bottom:12px"><input id="pubQ" class="grow1" type="search" placeholder="搜尋名稱、規格、編號…">' +
-    '<a class="btn" href="#/scan">掃描 QR</a></div><div id="pubList"></div>';
+  const ui = state.pubUi || (state.pubUi = { only: false });
+  view.innerHTML = '<h1>' + esc(t('{0}可借設備', data.unit ? t(data.unit) + (isEn() ? ' — ' : ' ') : '')) + '</h1>' +
+    (note ? '<p class="meta muted">' + esc(note) + '</p>' : '') +
+    '<div class="intro">' + icon('info', true) + '<span>' + esc(t('選好數量後按下方「申請借用」，印出申請單找老師與主管簽名，再帶到系辦。')) +
+    ' <a href="#/loan">' + esc(t('查詢已申請的')) + '</a></span></div>' +
+    '<div class="searchrow"><label class="field">' + icon('search', true) + '<input id="pubQ" type="search" placeholder="' + esc(t('搜尋名稱、規格、編號')) + '" aria-label="' + esc(t('搜尋設備')) + '"></label>' +
+    '<a class="btn" href="#/scan" aria-label="' + esc(t('掃描 QR')) + '">' + icon('scan', true) + '</a></div>' +
+    '<div class="seg" role="group" aria-label="' + esc(t('顯示')) + '"><button type="button" data-only="0">' + esc(t('全部')) + '</button><button type="button" data-only="1">' + esc(t('現在可借')) + '</button></div>' +
+    '<div id="pubList"></div>';
+  // 綠＝充足；琥珀＝已借出一部分、只剩 1 件或兩成以下；紅＝現在不能借
+  const tone = (g) => !g.lendable ? 'bad' : g.lendable < g.total && (g.lendable === 1 || g.lendable / g.total <= 0.2) ? 'warn' : 'ok';
   const draw = () => {
+    view.querySelectorAll('[data-only]').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.only === '1') === ui.only)));
     const words = $('#pubQ').value.toLowerCase().split(/\s+/).filter(Boolean);
     const list = groups.filter((g) => {
+      if (ui.only && !g.lendable) return false;
       const text = (g.name + ' ' + g.spec + ' ' + g.items.map((i) => i.code).join(' ')).toLowerCase();
       return words.every((w) => text.indexOf(w) !== -1);
     });
-    $('#pubList').innerHTML = list.map((g, i) => {
-      const chip = g.lendable ? '<span class="chip ok">可借 ' + g.lendable + '／共 ' + g.total + '</span>'
-        : '<span class="chip">目前沒有可借（共 ' + g.total + '）</span>';
-      return '<div class="card pub-item">' + (g.photoId ? '<img class="pub-thumb" data-photo="' + esc(g.photoId) + '" alt="">' : '<div class="pub-thumb"></div>') +
-        '<div class="pub-body"><strong>' + esc(g.name) + '</strong>' + (g.spec ? '<div class="meta">' + esc(g.spec) + '</div>' : '') +
-        '<div class="row chips" style="margin-top:4px">' + chip + (g.out ? '<span class="chip accent">借出中 ' + g.out + '</span>' : '') + '</div>' +
-        (g.lendable ? '<div class="row" style="margin-top:6px"><label class="radio" style="margin:0">借 <input type="number" class="qty" min="0" max="' + g.lendable +
-          '" value="' + (cart[groupKey(g)] || 0) + '" data-g="' + esc(groupKey(g)) + '" inputmode="numeric"> 件</label></div>' : '') +
-        '<details><summary class="small">編號與狀態</summary><div class="codes">' + g.items.map((it) =>
-          '<a class="chip' + (it.loan === '可借用' ? ' ok' : it.loan === '借出中' ? ' accent' : '') + '" href="#/asset/' + esc(it.qr[0]) + '/' +
-          encodeURIComponent(it.key) + '">' + esc(it.code || '（未編號）') + ' ' + esc(it.loan) + '</a>').join('') + '</div></details></div></div>';
-    }).join('') || '<div class="card"><p class="muted" style="margin:0">' + (groups.length ? '沒有符合的設備。' : '目前沒有開放借用的設備。') + '</p></div>';
-    loadThumbs($('#pubList'));
-    $('#pubList').querySelectorAll('input.qty').forEach((el) => {
-      el.oninput = () => {
-        const max = Number(el.max);
-        let n = Math.max(0, Math.min(max, parseInt(el.value, 10) || 0));
-        if (String(n) !== el.value && el.value !== '') el.value = n;
-        if (n) cart[el.dataset.g] = n; else delete cart[el.dataset.g];
+    $('#pubList').innerHTML = list.map((g) => {
+      const k = groupKey(g);
+      const n = cart[k] || 0;
+      const chip = '<span class="chip ' + tone(g) + '">' + esc(g.lendable ? t('可借 {0}／共 {1}', g.lendable, g.total) : t('目前不能借（共 {0}）', g.total)) + '</span>';
+      return '<div class="pubcard"><span class="kind" title="' + esc(t(ASSET_KIND_LABELS[g.kind] || '')) + '">' + kindIcon(g.kind) + '</span><div class="bd">' +
+        '<strong>' + esc(g.name) + '</strong><div class="meta">' + esc(g.spec || ' ') + '</div>' +
+        '<div class="line3">' + chip + '<span class="stepper" data-g="' + esc(k) + '">' +
+        '<button type="button" data-d="-1" aria-label="' + esc(t('少借一件 {0}', g.name)) + '"' + (n ? '' : ' disabled') + '>−</button>' +
+        '<output aria-live="polite">' + n + '</output>' +
+        '<button type="button" data-d="1" aria-label="' + esc(t('多借一件 {0}', g.name)) + '"' + (n < g.lendable ? '' : ' disabled') + '>＋</button></span></div></div></div>';
+    }).join('') || '<div class="card"><p class="muted" style="margin:0">' + esc(t(groups.length ? '沒有符合的設備。' : '目前沒有開放借用的設備。')) + '</p></div>';
+    $('#pubList').querySelectorAll('.stepper button').forEach((b) => {
+      b.onclick = () => {
+        const k = b.parentNode.dataset.g;
+        const g = groups.find((x) => groupKey(x) === k);
+        const n = Math.max(0, Math.min(g.lendable, (cart[k] || 0) + Number(b.dataset.d)));
+        if (n) cart[k] = n; else delete cart[k];
+        draw();
         drawCart();
       };
     });
   };
+  view.querySelectorAll('[data-only]').forEach((b) => { b.onclick = () => { ui.only = b.dataset.only === '1'; draw(); }; });
   const cart = state.cart || (state.cart = {});
   const drawCart = () => {
     const n = Object.values(cart).reduce((a, b) => a + b, 0);
     $('#cartBar').hidden = !n;
     $('#cartN').textContent = n;
   };
-  view.insertAdjacentHTML('beforeend', '<div class="batchbar" id="cartBar" hidden><span class="grow" style="align-items:center">已選 <strong id="cartN" style="margin:0 4px">0</strong> 件</span>' +
-    '<button type="button" class="primary" id="cartGo">申請借用</button></div>');
+  view.insertAdjacentHTML('beforeend', '<div class="cartbar" id="cartBar" hidden><span>' + t('已選 {0} 件', '<strong id="cartN">0</strong>') + '</span>' +
+    '<button type="button" class="primary" id="cartGo">' + esc(t('申請借用')) + ' ' + icon('chev', true) + '</button></div>');
   $('#cartGo').onclick = () => {
     // 每組取編號最前面的 N 件可借的
     state.applyItems = [];
@@ -330,7 +442,7 @@ async function viewPublicList(view, params, note) {
       const n = cart[groupKey(g)] || 0;
       g.items.filter((it) => it.loan === '可借用').slice(0, n).forEach((it) => state.applyItems.push({ id: it.key, code: it.code, name: g.name, spec: g.spec }));
     });
-    if (!state.applyItems.length) { toast('請先選要借的件數', true); return; }
+    if (!state.applyItems.length) { toast(t('請先選要借的件數'), true); return; }
     location.hash = '#/apply';
   };
   // 清單重新載入後，已不能借的件數要縮回
@@ -350,32 +462,32 @@ function groupKey(g) {
 async function viewApply(view) {
   const items = state.applyItems || [];
   if (!items.length) {
-    view.innerHTML = '<h1>申請借用</h1><div class="card"><p>還沒有選物品。</p></div><a class="btn primary" href="#/public">到可借設備選物品</a>';
+    view.innerHTML = '<h1>' + t('申請借用') + '</h1><div class="card"><p>' + t('還沒有選物品。') + '</p></div><a class="btn primary" href="#/public">' + t('到可借設備選物品') + '</a>';
     return;
   }
   const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
   const field = (f) => {
     const id = 'ap_' + f.name;
     if (f.name === '身分') {
-      return '<label for="' + id + '">身分</label><select id="' + id + '">' + LOAN_IDENTITIES.map((v) => '<option>' + v + '</option>').join('') + '</select>';
+      return '<label for="' + id + '">' + t('身分') + '</label><select id="' + id + '">' + LOAN_IDENTITIES.map((v) => '<option value="' + v + '">' + t(v) + '</option>').join('') + '</select>';
     }
     const type = f.name.indexOf('日') !== -1 ? 'date' : f.name === 'Email' ? 'email' : f.name === '手機' || f.name === '分機' ? 'tel' : 'text';
     const extra = type === 'date' ? ' min="' + today + '"' : '';
     const input = f.name === '用途' || f.name === '備註'
       ? '<textarea id="' + esc(id) + '" rows="2" maxlength="' + f.max + '"></textarea>'
       : '<input id="' + esc(id) + '" type="' + type + '" maxlength="' + f.max + '"' + extra + (f.name === 'Email' ? ' autocomplete="email"' : f.name === '借用人姓名' ? ' autocomplete="name"' : '') + '>';
-    const label = f.name === '指導教授' ? '指導教授（學生必填）' : esc(f.name) + (f.required ? '' : '（選填）');
+    const label = f.name === '指導教授' ? esc(t('指導教授（學生必填）')) : esc(t(f.name)) + (f.required ? '' : t('（選填）'));
     return '<div id="apf_' + esc(f.name) + '"><label for="' + esc(id) + '">' + label + '</label>' + input + '</div>';
   };
-  view.innerHTML = '<h1>申請借用</h1><div class="card"><h2>借用物品（' + items.length + ' 件）</h2><ul class="list">' +
+  view.innerHTML = '<h1>' + t('申請借用') + '</h1><div class="card"><h2>' + t('借用物品（{0} 件）', items.length) + '</h2><ul class="list">' +
     items.map((it) => '<li><span class="code">' + esc(it.code || '未編號') + '</span> ' + esc(it.name) + (it.spec ? '<div class="meta">' + esc(it.spec) + '</div>' : '') + '</li>').join('') +
-    '</ul><a class="small" href="#/public">修改選擇</a></div>' +
-    '<form class="card" id="apForm">' + LOAN_APPLICANT_FIELDS.map(field).join('') +
+    '</ul><a class="small" href="#/public">' + t('修改選擇') + '</a></div>' +
+    '<form class="card" id="apForm" novalidate>' + LOAN_APPLICANT_FIELDS.map(field).join('') +
     // 防機器人：人看不到、不會填的欄位
-    '<div class="hp" aria-hidden="true"><label for="apWebsite">網站</label><input id="apWebsite" name="website" tabindex="-1" autocomplete="off"></div>' +
-    '<p class="meta muted">送出後會產生借用單號，請印出（或存 PDF），找指導教授與保管單位主管簽名後帶到系辦。物品屬於不同保管單位時會分成幾張，每張各找一位主管簽。資料只用於本次借用管理。</p>' +
+    '<div class="hp" aria-hidden="true"><label for="apWebsite">' + t('網站') + '</label><input id="apWebsite" name="website" tabindex="-1" autocomplete="off"></div>' +
+    '<p class="meta muted">' + esc(t('送出後會產生借用單號，請印出（或存 PDF），找指導教授與保管單位主管簽名後帶到系辦。物品屬於不同保管單位時會分成幾張，每張各找一位主管簽。資料只用於本次借用管理。')) + '</p>' +
     '<div id="apErr" class="meta" style="color:var(--bad)"></div>' +
-    '<div class="row" style="justify-content:flex-end"><button class="primary" type="submit" id="apGo">送出申請</button></div></form>';
+    '<div class="row" style="justify-content:flex-end"><button class="primary" type="submit" id="apGo">' + t('送出申請') + '</button></div></form>';
   $('#ap_預計借出日').value = today;
   // 教職員沒有指導教授
   const syncIdentity = () => { $('#apf_指導教授').hidden = $('#ap_身分').value === LOAN_IDENTITY_STAFF; };
@@ -384,10 +496,16 @@ async function viewApply(view) {
   const openedAt = Date.now();
   $('#apForm').onsubmit = async (ev) => {
     ev.preventDefault();
+    // 表單開著跨過午夜時，借出日預設的「今天」已經是昨天：自動改成今天，不擋
+    const nowDay = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+    const fromEl = $('#ap_預計借出日');
+    if (fromEl.value && fromEl.value < nowDay) fromEl.value = nowDay;
+    fromEl.min = nowDay;
+    $('#ap_預計歸還日').min = nowDay;
     const payload = { items: items.map((it) => it.id), _meta: { hp: $('#apWebsite').value, elapsed: Math.round((Date.now() - openedAt) / 1000) } };
     LOAN_APPLICANT_FIELDS.forEach((f) => { payload[f.name] = $('#ap_' + f.name).value; });
-    const check = validateLoanRequest(payload, today);
-    if (!check.ok) { $('#apErr').innerHTML = check.errors.map(esc).join('<br>'); return; }
+    const check = validateLoanRequest(payload, nowDay);
+    if (!check.ok) { $('#apErr').innerHTML = check.errors.map((m) => esc(tMsg(m))).join('<br>'); return; }
     $('#apErr').textContent = '';
     $('#apGo').disabled = true;
     try {
@@ -397,22 +515,22 @@ async function viewApply(view) {
       renderLoanSlip(view, data, true);
     } catch (e) {
       $('#apGo').disabled = false;
-      $('#apErr').innerHTML = esc(e.message);
+      $('#apErr').innerHTML = esc(tMsg(e.message));
     }
   };
 }
 
 function viewLoanLookup(view) {
-  view.innerHTML = '<h1>查詢借用單</h1><form class="card" id="lkForm"><label for="lkId">借用單號（例 L20261116-01）</label><input id="lkId" autocapitalize="characters">' +
-    '<label for="lkPhone">申請時填的手機</label><input id="lkPhone" type="tel">' +
-    '<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="primary" type="submit">查詢</button></div></form>' +
-    '<a class="btn" href="#/public">回可借設備</a>';
+  view.innerHTML = '<h1>' + t('查詢借用單') + '</h1><form class="card" id="lkForm"><label for="lkId">' + t('借用單號（例 L20261116-01）') + '</label><input id="lkId" autocapitalize="characters">' +
+    '<label for="lkPhone">' + t('申請時填的手機') + '</label><input id="lkPhone" type="tel">' +
+    '<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="primary" type="submit">' + t('查詢') + '</button></div></form>' +
+    '<a class="btn" href="#/public">' + t('回可借設備') + '</a>';
   $('#lkForm').onsubmit = async (ev) => {
     ev.preventDefault();
     try {
       renderLoanSlip(view, await api('loan.lookup', { id: $('#lkId').value, phone: $('#lkPhone').value }), false);
     } catch (e) {
-      toast(e.message, true);
+      toast(tMsg(e.message), true);
     }
   };
 }
@@ -421,37 +539,47 @@ function viewLoanLookup(view) {
 function renderLoanSlip(view, data, fresh, backHref, backText) {
   const loans = data.loans || [data.loan];
   const ids = loans.map((l) => l['借用單號']);
-  view.innerHTML = (fresh ? '<div class="card no-print"><strong>已送出申請。</strong><div class="meta">借用單號 <strong>' + esc(ids.join('、')) + '</strong>' +
-      (ids.length > 1 ? '（物品屬於不同保管單位，分成 ' + ids.length + ' 張，每張各找一位主管簽名）' : '') +
-      '。請按「列印借用單」印出或存成 PDF，簽好後帶到系辦借出。之後可用單號與手機在「查詢借用單」再印一次。</div></div>' : '') +
+  view.innerHTML = (fresh ? '<div class="card no-print"><strong>' + t('已送出申請。') + '</strong><div class="meta">' + t('借用單號 {0}', '<strong>' + esc(ids.join('、')) + '</strong>') +
+      (ids.length > 1 ? t('（物品屬於不同保管單位，分成 {0} 張，每張各找一位主管簽名）', ids.length) : '') +
+      esc(t('。請按「列印借用單」印出或存成 PDF，簽好後帶到系辦借出。之後可用單號與手機在「查詢借用單」再印一次。')) + '</div></div>' : '') +
     loans.map((l) => slipHtml(l, data)).join('') +
-    '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">列印借用單</button><a class="btn" href="' +
-    esc(backHref || '#/public') + '">' + esc(backText || '回可借設備') + '</a></div>';
+    '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">' + t('列印借用單') + '</button><a class="btn" href="' +
+    esc(backHref || '#/public') + '">' + esc(backText || t('回可借設備')) + '</a></div>';
   $('#slipPrint').onclick = () => window.print();
 }
 
 function slipHtml(l, data) {
-  const kv = (k) => '<tr><th>' + esc(k) + '</th><td>' + esc(l[k] || '') + '</td></tr>';
+  // 列印的表單一律中英並陳（bi：「借用人姓名 Name」）
+  const kv = (k) => '<tr><th>' + bi(k) + '</th><td>' + esc(l[k] || '') + '</td></tr>';
   const unit = findUnit(data.units, l['保管單位']);
   const staff = l['身分'] === LOAN_IDENTITY_STAFF;
   const group = (l.group || []).length > 1 ? l.group : [];
-  return '<div class="slip"><h1 class="center">' + esc(data.unit || '') + ' 設備借用單</h1>' +
-    '<div class="row spread meta"><span>借用單號：<strong>' + esc(l['借用單號']) + '</strong></span><span>狀態：' + esc(l['狀態']) + '</span><span>申請時間：' + esc(l['申請時間']) + '</span></div>' +
-    (l['保管單位'] ? '<div class="meta">保管單位：<strong>' + esc(unit ? unit['中文名稱'] + ' ' + unit['簡寫'] : l['保管單位']) + '</strong>' +
-      (group.length ? '　本次申請共 ' + group.length + ' 張：' + esc(group.join('、')) : '') + '</div>' : '') +
-    '<table class="kv slip-table">' + (l['身分'] ? kv('身分') : '') + ['借用人姓名', '學號或職號', '系所單位'].map(kv).join('') +
-    '<tr><th>手機／分機</th><td>' + esc(l['手機'] || '') + (l['分機'] ? '　分機 ' + esc(l['分機']) : '') + '</td></tr>' +
+  const sup = supervisorTitle(unit);
+  return '<div class="slip"><h1 class="center">' + esc(data.unit || '') + ' 設備借用單<span class="en" style="display:block">' +
+    esc(EN[data.unit] || '') + ' — Equipment Loan Form</span></h1>' +
+    '<div class="row spread meta"><span>借用單號 <span class="en">Loan No.</span>：<strong>' + esc(l['借用單號']) + '</strong></span>' +
+    '<span>狀態 <span class="en">Status</span>：' + esc(l['狀態']) + ' ' + esc(EN[l['狀態']] || '') + '</span>' +
+    '<span>申請時間 <span class="en">Applied</span>：' + esc(l['申請時間']) + '</span></div>' +
+    (l['保管單位'] ? '<div class="meta">保管單位 <span class="en">Custodial Unit</span>：<strong>' + esc(unit ? unit['中文名稱'] + ' ' + unit['簡寫'] : l['保管單位']) + '</strong>' +
+      (unit && unit['英文名稱'] ? ' <span class="en">' + esc(unit['英文名稱']) + '</span>' : '') +
+      (group.length ? '　本次申請共 ' + group.length + ' 張 <span class="en">' + group.length + ' forms in this application</span>：' + esc(group.join('、')) : '') + '</div>' : '') +
+    '<table class="kv slip-table">' + (l['身分'] ? '<tr><th>' + bi('身分') + '</th><td>' + esc(l['身分']) + ' <span class="en">' + esc(EN[l['身分']] || '') + '</span></td></tr>' : '') +
+    ['借用人姓名', '學號或職號', '系所單位'].map(kv).join('') +
+    '<tr><th>手機／分機 <span class="en">Mobile / Ext.</span></th><td>' + esc(l['手機'] || '') + (l['分機'] ? '　分機 Ext. ' + esc(l['分機']) : '') + '</td></tr>' +
     kv('Email') + (staff ? '' : kv('指導教授')) + kv('用途') + kv('使用地點') +
-    '<tr><th>預計借用期間</th><td>' + esc(l['預計借出日']) + ' ～ ' + esc(l['預計歸還日']) + '</td></tr>' + (l['備註'] ? kv('備註') : '') + '</table>' +
-    '<table class="grid-table"><thead><tr><th>#</th><th>系所編號</th><th>名稱／規格</th><th>借出核對</th><th>歸還日期</th><th>歸還經手</th></tr></thead><tbody>' +
+    '<tr><th>預計借用期間 <span class="en">Period</span></th><td>' + esc(l['預計借出日']) + ' ～ ' + esc(l['預計歸還日']) + '</td></tr>' + (l['備註'] ? kv('備註') : '') + '</table>' +
+    '<table class="grid-table"><thead><tr><th>#</th><th>系所編號 <span class="en">Equip. No.</span></th><th>名稱／規格 <span class="en">Item</span></th>' +
+    '<th>借出核對 <span class="en">Checked</span></th><th>歸還日期 <span class="en">Returned</span></th><th>歸還經手 <span class="en">Staff</span></th></tr></thead><tbody>' +
     l.details.map((d, i) => '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(d['系所編號'] || '') + '</strong></td><td>' + esc(d['名稱']) +
       (d['規格'] ? '<div class="meta">' + esc(d['規格']) + '</div>' : '') + '</td><td></td><td>' + esc((d['歸還時間'] || '').slice(0, 10)) + '</td><td></td></tr>').join('') +
     '</tbody></table>' +
-    '<p class="meta">借用人同意妥善使用並於預計歸還日前歸還，不得轉借他人；遺失或損壞應立即通知系辦，並依規定賠償。</p>' +
-    '<div class="signs"><div>借用人簽名<span></span></div>' +
-    (staff ? '<div class="na">指導教授<span>不適用 N/A</span></div>' : '<div>指導教授<span></span></div>') +
-    (l['需主管簽核'] === '是' ? '<div>' + esc(supervisorTitle(unit).zh) + '<span></span></div>' : '') +
-    '<div>借出經手人<span></span></div><div>借出日期<span></span></div><div>全部歸還確認<span></span></div></div></div>';
+    '<p class="meta">借用人同意妥善使用並於預計歸還日前歸還，不得轉借他人；遺失或損壞應立即通知系辦，並依規定賠償。' +
+    '<span class="en" style="display:block">The borrower shall use the equipment with care, return it by the due date and not lend it to others. Report any loss or damage to the office immediately; compensation follows university rules.</span></p>' +
+    '<div class="signs"><div>借用人簽名 <span class="en">Borrower</span><span></span></div>' +
+    (staff ? '<div class="na">指導教授 <span class="en">Advisor</span><span>不適用 N/A</span></div>' : '<div>指導教授 <span class="en">Advisor</span><span></span></div>') +
+    (l['需主管簽核'] === '是' ? '<div>' + esc(sup.zh) + ' <span class="en">' + esc(sup.en) + '</span><span></span></div>' : '') +
+    '<div>借出經手人 <span class="en">Issued by</span><span></span></div><div>借出日期 <span class="en">Date</span><span></span></div>' +
+    '<div>全部歸還確認 <span class="en">All returned</span><span></span></div></div></div>';
 }
 
 /** 依序載入縮圖（一次一張，避免同時打太多請求）。 */
@@ -562,29 +690,29 @@ async function viewAsset(view, params) {
 /** 訪客、尚未開通的帳號、User 掃 QR 看到的公開資訊（欄位由 shared/publicView.js 決定）。 */
 async function viewPublicAsset(view, type, key) {
   const label = ASSET_TYPES[type].label;
-  view.innerHTML = '<h1>' + esc(label) + '</h1><p class="muted">載入中…</p>';
+  view.innerHTML = '<h1>' + esc(t(label)) + '</h1><p class="muted">' + t('載入中…') + '</p>';
   const seq = state.viewSeq;
   let data;
   try {
     data = await api('public.get', { type, key });
   } catch (e) {
     if (seq !== state.viewSeq) return;
-    view.innerHTML = '<h1>' + esc(label) + '</h1><div class="card"><p>' +
-      esc(e.code === 'NOT_FOUND' ? '找不到這個編號，請確認 QR 貼紙是否正確。' : e.message) + '</p></div>' +
-      loginHint() + '<a class="btn" href="#/">回首頁</a>';
+    view.innerHTML = '<h1>' + esc(t(label)) + '</h1><div class="card"><p>' +
+      esc(e.code === 'NOT_FOUND' ? t('找不到這個編號，請確認 QR 貼紙是否正確。') : tMsg(e.message)) + '</p></div>' +
+      loginHint() + '<a class="btn" href="#/">' + t('回首頁') + '</a>';
     return;
   }
   if (seq !== state.viewSeq) return;
   const a = data.asset;
   const kv = (k, v) => v && String(v).trim() ? '<tr><th>' + esc(k) + '</th><td>' + v + '</td></tr>' : '';
-  const chip = a.lendable ? 'ok' : a.loan === '借出中' ? 'accent' : '';
-  view.innerHTML = '<h1>' + esc(a.name) + '</h1><div class="row" style="margin:-4px 0 10px"><span class="chip ' + chip + '">' +
-    esc(a.loan) + '</span></div><div class="card">' +
-    (data.photoId ? '<img class="photo-full" id="pubPhoto" alt="代表照片" style="margin-bottom:10px">' : '') +
-    '<table class="kv">' + kv('類型', esc(a.label)) + kv('編號', '<strong>' + esc(a.code || '（未編號）') + '</strong>') +
-    kv('規格', esc(a.spec)) + kv('單位', esc(data.unit)) + '</table></div>' +
-    (a.lendable ? '<div class="card"><p style="margin:0">這件設備開放借用。線上借用申請建置中，請洽系辦。</p></div>' : '') +
-    loginHint() + '<div class="row"><a class="btn" href="#/scan">再掃一件</a><a class="btn" href="#/">回首頁</a></div>';
+  const chip = a.lendable ? 'ok' : a.loan === '借出中' ? 'warn' : '';
+  view.innerHTML = '<div class="detail-head card"><div class="row"><span class="chip ' + chip + '">' + esc(t(a.loan)) + '</span></div>' +
+    '<h1>' + esc(a.name) + '</h1><div class="meta">' + (a.code ? '<span class="code">' + esc(a.code) + '</span> ' : '') + esc(a.spec || '') + '</div></div>' +
+    (data.photoId ? '<div class="group" style="padding:10px"><img class="photo-full" id="pubPhoto" alt="' + t('代表照片') + '"></div>' : '') +
+    '<div class="group"><table class="kv">' + kv(t('類型'), esc(t(a.label))) + kv(t('編號'), '<strong>' + esc(a.code || t('（未編號）')) + '</strong>') +
+    kv(t('規格'), esc(a.spec)) + kv(t('單位'), esc(t(data.unit))) + '</table></div>' +
+    (a.lendable ? '<div class="intro">' + icon('info', true) + '<span>' + esc(t('這件設備開放借用，請到「可借設備」申請。')) + ' <a href="#/public">' + t('可借設備') + '</a></span></div>' : '') +
+    loginHint() + '<div class="row"><a class="btn" href="#/scan">' + icon('scan', true) + t('再掃一件') + '</a><a class="btn" href="#/">' + t('回首頁') + '</a></div>';
   if (data.photoId) {
     photoSrc(data.photoId, 'public.photo').then((src) => { const img = $('#pubPhoto'); if (img) img.src = src; })
       .catch(() => { const img = $('#pubPhoto'); if (img) img.remove(); });
@@ -593,9 +721,9 @@ async function viewPublicAsset(view, type, key) {
 
 function loginHint() {
   const me = state.me;
-  if (!me.loggedIn) return '<p class="meta muted">管理者請按右上角登入，登入後會直接進入這件的管理頁。</p>';
+  if (!me.loggedIn) return '<p class="meta muted">' + t('管理者請按右上角登入，登入後會直接進入這件的管理頁。') + '</p>';
   if (me.role === ROLE_USER) return '<p class="meta muted">保管人請到「<a href="#/mine">我名下的財產</a>」查看完整資料。</p>';
-  return '<p class="meta muted">您的帳號尚未開通管理權限，請聯絡系辦。</p>';
+  return '<p class="meta muted">' + t('您的帳號尚未開通，請聯絡系辦。') + '</p>';
 }
 
 /** 在螢幕上顯示這件的 QR（內容與貼紙相同）：手機掃螢幕即可測試，貼紙掉了也能臨時用。 */
@@ -637,7 +765,7 @@ function stopScanner() {
 function gotoQr(text, manual) {
   const p = parseQrText(text);
   if (!p) {
-    toast(manual ? '看不懂這個編號' : '這不是本系統的 QR 貼紙', true);
+    toast(t(manual ? '看不懂這個編號' : '這不是本系統的 QR 貼紙'), true);
     return false;
   }
   location.hash = '#/asset/' + ASSET_TYPES[p.type].qr + '/' + encodeURIComponent(p.key);
@@ -645,13 +773,12 @@ function gotoQr(text, manual) {
 }
 
 function viewScan(view) {
-  view.innerHTML = '<h1>掃描 QR 貼紙</h1>' +
+  view.innerHTML = '<h1>' + t('掃描 QR 貼紙') + '</h1>' +
     '<div class="card"><div class="scanbox"><video id="scanVideo" playsinline muted autoplay></video><div class="scanframe"></div></div>' +
-    '<p class="meta muted" id="scanMsg" style="margin:8px 0 0">正在開啟相機…</p></div>' +
-    '<div class="card"><h2>或輸入編號</h2><form id="scanForm" class="row">' +
-    '<input id="scanInput" class="grow1" placeholder="資產編號、保管品 QR碼、系所編號（CB-001）" autocomplete="off" autocapitalize="characters">' +
-    '<button class="primary" type="submit">查詢</button></form></div>' +
-    '<a class="btn" href="#/">回首頁</a>';
+    '<p class="meta muted" id="scanMsg" style="margin:8px 0 0">' + t('正在開啟相機…') + '</p></div>' +
+    '<div class="card"><h2>' + t('或輸入編號') + '</h2><form id="scanForm" class="row">' +
+    '<input id="scanInput" class="grow1" placeholder="' + esc(t('資產編號、保管品 QR碼、系所編號（CB-001）')) + '" autocomplete="off" autocapitalize="characters">' +
+    '<button class="primary" type="submit">' + t('查詢') + '</button></form></div>';
   $('#scanForm').onsubmit = (ev) => { ev.preventDefault(); gotoQr($('#scanInput').value, true); };
   startScanner($('#scanVideo'), $('#scanMsg'));
 }
@@ -675,7 +802,7 @@ function scanRegion(video) {
 async function startScanner(video, msg, onText) {
   stopScanner();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    msg.textContent = '這個瀏覽器不支援相機，請用手機相機 App 掃描，或在下方輸入編號。';
+    msg.textContent = t('這個瀏覽器不支援相機，請用手機相機 App 掃描，或在下方輸入編號。');
     return;
   }
   const s = { stopped: false, stream: null };
@@ -686,8 +813,7 @@ async function startScanner(video, msg, onText) {
     });
   } catch (e) {
     if (scanner === s) scanner = null;
-    msg.textContent = '無法開啟相機（' + (e.name === 'NotAllowedError' ? '沒有允許使用相機' : e.message) +
-      '）。請用手機相機 App 掃描，或在下方輸入編號。';
+    msg.textContent = t('無法開啟相機（{0}）。請用手機相機 App 掃描，或在下方輸入編號。', e.name === 'NotAllowedError' ? t('沒有允許使用相機') : e.message);
     return;
   }
   if (s.stopped) { s.stream.getTracks().forEach((t) => t.stop()); return; }
@@ -718,7 +844,7 @@ async function startScanner(video, msg, onText) {
     } catch (e) { detect = null; }
   }
   if (!detect) {
-    try { if (!window.jsQR) await loadScript(JSQR_URL); } catch (e) { msg.textContent = '無法載入掃描元件，請在下方輸入編號。'; return; }
+    try { if (!window.jsQR) await loadScript(JSQR_URL); } catch (e) { msg.textContent = t('無法載入掃描元件，請在下方輸入編號。'); return; }
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     detect = async () => {
@@ -734,7 +860,7 @@ async function startScanner(video, msg, onText) {
     };
   }
   if (s.stopped) return;
-  msg.textContent = '把要掃的那一張 QR 放在白框中間（同一張紙上有多張貼紙時，只認框內的）。';
+  msg.textContent = t('把要掃的那一張 QR 放在白框中間（同一張紙上有多張貼紙時，只認框內的）。');
   const tick = async () => {
     if (s.stopped) return;
     let text = '';
@@ -757,7 +883,7 @@ async function startScanner(video, msg, onText) {
         gotoQr(text);
         return;
       }
-      msg.textContent = '這不是本系統的 QR 貼紙：' + text.slice(0, 60);
+      msg.textContent = t('這不是本系統的 QR 貼紙：{0}', text.slice(0, 60));
     }
     setTimeout(tick, 150);
   };
@@ -776,10 +902,11 @@ function managerLabel(email, managers) {
 
 function statusChips(r) {
   const st = assetStatus(r);
-  const stClass = st === '在庫' ? '' : st === '借出' ? 'accent' : 'bad';
-  return '<span class="chip ' + stClass + '">' + esc(st) + '</span> ' +
-    (isLendable(r) ? '<span class="chip ok">可借</span> '
-      : r['開放借用'] === '是' ? '<span class="chip">開放借用</span> ' : '') +
+  // 在庫且可借合成一個綠色標籤；借出琥珀、停借報廢紅色
+  const main = st === '在庫' && isLendable(r) ? '<span class="chip ok">在庫可借</span> '
+    : '<span class="chip ' + (st === '在庫' ? '' : st === '借出' ? 'warn' : 'bad') + '">' + esc(st) + '</span> ' +
+      (st === '在庫' && r['開放借用'] === '是' ? '<span class="chip">開放借用</span> ' : '');
+  return main +
     (isMoved(r) ? '<span class="chip warn">已移位</span> ' : '') +
     (r['來源狀態'] === '待確認' ? '<span class="chip warn">清冊沒有・待確認</span> ' : '');
 }
@@ -801,68 +928,93 @@ function renderAssetDetail(view, type, rows, managers, pieces, inventory, cases)
   const serial = displaySerial(main);
   const kv = (k, v) => v && String(v).trim() ? '<tr><th>' + esc(k) + '</th><td>' + v + '</td></tr>' : '';
   const custodian = esc(main['保管人代號']) + ' ' + esc(main['保管人姓名']);
-  let table;
+  // 依用途分組（每組一張小表）；沒有值的列不顯示，整組都空就不顯示
+  const group = (title, body) => body ? '<div class="group"><h2>' + esc(title) + '</h2><table class="kv">' + body + '</table></div>' : '';
+  const keeper = kv('部門', esc(main['部門代號'])) + (main['保管人代號'] ? kv('保管人', custodian) : '') +
+    kv('經管人', esc(managerLabel(main['經管人'], managers)));
+  const lastInv = type === 'CUSTODY'
+    ? kv('最近點數', esc(fmtDate(main['最近盤點日']) + (main['最近盤點數量'] ? ' 實點 ' + main['最近盤點數量'] : '')))
+    : kv('最近盤點', esc(fmtDate(main['最近盤點日']) + ' ' + (main['最近盤點結果'] || '')));
+  let code;
+  let sub;
+  let groups;
   if (type === 'FIXED') {
     const linked = (pieces || [])[0];
-    table = (main['名稱修正'] ? kv('學校清冊名稱', esc(main['資產名稱'])) : '') + kv('資產編號', esc(main['資產編號'])) +
+    code = main['資產編號'];
+    sub = main['廠牌規格'];
+    groups = group('基本', (main['名稱修正'] ? kv('學校清冊名稱', esc(main['資產名稱'])) : '') + kv('資產編號', esc(main['資產編號'])) +
       (linked ? kv('系所編號', '<a class="code" href="#/asset/I/' + encodeURIComponent(linked['物品ID']) + '">' +
         esc(linked['系所編號'] || linked['物品ID']) + '</a>（系所借用）') : '') +
-      kv('廠牌規格', esc(main['廠牌規格'])) +
-      kv(serial.isPurchaseNo ? '請購案號（無產品序號）' : '產品序號', esc(serial.text)) +
-      (serial.isPurchaseNo ? '' : kv('請購案號', esc(main['請購案號']))) +
-      kv('部門', esc(main['部門代號'])) + locationRows(main, kv) + kv('保管人', custodian) +
-      kv('經管人', esc(managerLabel(main['經管人'], managers))) +
-      kv('驗收取得日', fmtDate(main['驗收取得日'])) + kv('耐用年數', esc(main['耐用年數'])) +
-      kv('保固期限', fmtDate(main['保固期限'])) + kv('取得價值', esc(main['取得價值'])) +
-      kv('研究計劃編號', esc(main['研究計劃編號'])) + kv('配件', esc(main['配件'])) + kv('開放借用', esc(main['開放借用'] || '否')) +
-      kv('最近盤點', esc(fmtDate(main['最近盤點日']) + ' ' + (main['最近盤點結果'] || ''))) +
-      kv('備註', esc(main['備註']));
+      kv('廠牌規格', esc(main['廠牌規格'])) + kv(serial.isPurchaseNo ? '請購案號（無產品序號）' : '產品序號', esc(serial.text)) +
+      (serial.isPurchaseNo ? '' : kv('請購案號', esc(main['請購案號']))) + kv('配件', esc(main['配件'])) + kv('開放借用', esc(main['開放借用'] || '否'))) +
+      group('保管', keeper + locationRows(main, kv)) +
+      group('財產', kv('驗收取得日', fmtDate(main['驗收取得日'])) + kv('耐用年數', esc(main['耐用年數'])) +
+        kv('保固期限', fmtDate(main['保固期限'])) + kv('取得價值', esc(main['取得價值'])) + kv('研究計劃編號', esc(main['研究計劃編號'])));
   } else if (type === 'ITEM') {
     const link = main['保管品鍵']
       ? '保管品 <a href="#/asset/C/' + encodeURIComponent(main['保管品鍵']) + '">' + esc(main['材料編號'] || main['保管品鍵']) + '</a> ' + esc(main['保管品名稱'] || '')
       : main['資產編號']
         ? '固定資產 <a href="#/asset/F/' + encodeURIComponent(main['資產編號']) + '">' + esc(main['資產編號']) + '</a> ' + esc(main['資產名稱'] || '')
         : '無帳物品（不在學校清冊）';
-    table = kv('系所編號', '<strong>' + esc(main['系所編號'] || '（未編號）') + '</strong>') + kv('物品ID', esc(main['物品ID'])) +
-      kv('規格', esc(main['規格'])) + kv('對應', link) + itemPolicyRows(main, kv) + kv('部門', esc(main['部門代號'])) +
-      (main['保管人代號'] ? kv('保管人', custodian) : '') + kv('經管人', esc(managerLabel(main['經管人'], managers))) +
-      kv('目前位置', esc(main['目前位置'])) + kv('開放借用', esc(main['開放借用'] || '否')) +
-      kv('最近盤點', esc(fmtDate(main['最近盤點日']) + ' ' + (main['最近盤點結果'] || ''))) + kv('備註', esc(main['備註']));
+    code = main['系所編號'] || '未編號';
+    sub = main['規格'];
+    groups = group('基本', kv('系所編號', '<strong>' + esc(main['系所編號'] || '（未編號）') + '</strong>') + kv('物品ID', esc(main['物品ID'])) +
+      kv('規格', esc(main['規格'])) + kv('對應', link)) +
+      group('借用設定', kv('開放借用', esc(main['開放借用'] || '否')) + itemPolicyRows(main, kv)) +
+      group('保管', keeper + kv('目前位置', esc(main['目前位置'])));
   } else {
-    table = (main['名稱修正'] ? kv('學校清冊名稱', esc(main['品名規格'])) : '') + kv('材料編號', '<strong>' + esc(main['材料編號']) + '</strong>') +
-      kv('帳面數量', esc(main['帳面數量'] + ' ' + (main['單位'] || ''))) + kv('部門', esc(main['部門代號'])) +
-      kv('保管人', custodian) + kv('經管人', esc(managerLabel(main['經管人'], managers))) +
-      locationRows(main, kv) + kv('開放借用', esc(main['開放借用'] || '否')) + kv('來源最後異動日', fmtDate(main['來源最後異動日'])) +
-      kv('最近點數', esc(fmtDate(main['最近盤點日']) + (main['最近盤點數量'] ? ' 實點 ' + main['最近盤點數量'] : ''))) +
-      kv('備註', esc(main['備註']));
+    code = main['材料編號'];
+    sub = '帳面 ' + main['帳面數量'] + ' ' + (main['單位'] || '');
+    groups = group('基本', (main['名稱修正'] ? kv('學校清冊名稱', esc(main['品名規格'])) : '') + kv('材料編號', '<strong>' + esc(main['材料編號']) + '</strong>') +
+      kv('帳面數量', esc(main['帳面數量'] + ' ' + (main['單位'] || ''))) + kv('來源最後異動日', fmtDate(main['來源最後異動日'])) +
+      kv('開放借用', esc(main['開放借用'] || '否'))) +
+      group('保管', keeper + locationRows(main, kv));
   }
+  groups += group('盤點', lastInv + (invHtml ? '<tr><th>進行中批次</th><td>' + invHtml + '</td></tr>' : '')) + group('備註', kv('備註', esc(main['備註'])));
   const additions = rows.slice(1).map((r) => '<li><strong>增值 ' + esc(r['增值次數']) + '</strong> ' + esc(r['資產名稱']) +
     '<div class="meta">' + esc(r['廠牌規格']) + '｜' + fmtDate(r['驗收取得日']) + '</div></li>').join('');
+  const canPhoto = can(state.me.role, 'photo.upload');
+  const act = (id, ic, label, extra) => '<button type="button" id="' + id + '"' + (extra || '') + '>' + icon(ic) + '<span>' + esc(label) + '</span></button>';
 
-  view.innerHTML = '<h1>' + esc(assetName(type, main)) + '</h1><div class="row" style="margin:-4px 0 10px">' + statusChips(main) + '</div>' +
-    '<div class="card"><table class="kv">' + table + '</table>' +
-    '<div class="meta" style="margin-top:8px">版本 ' + esc(main['版本']) + '｜最後修改 ' +
-    esc(main['修改時間'] || main['建立時間']) + ' ' + esc(main['修改者'] || main['建立者']) +
-    (main['最後匯入批次'] ? '｜匯入批次 ' + esc(main['最後匯入批次']) : '') + '</div></div>' +
-    (additions ? '<div class="card"><h2>增值紀錄</h2><ul class="list">' + additions + '</ul></div>' : '') +
+  view.innerHTML = '<div class="detail-head card">' +
+    '<div class="row spread" style="align-items:flex-start;flex-wrap:nowrap"><div class="row" style="gap:4px">' + statusChips(main) + '</div>' +
+    (can(state.me.role, 'asset.edit') ? '<button type="button" id="aEdit" class="small">編輯</button>' : '') + '</div>' +
+    '<h1>' + esc(assetName(type, main)) + '</h1>' +
+    '<div class="meta">' + (code ? '<span class="code">' + esc(code) + '</span> ' : '') + esc(sub || '') + '</div>' +
+    '<div class="actions">' +
+    act('aInv', 'check', '盤點', batches.length ? '' : ' disabled title="沒有進行中的盤點批次"') +
+    (canPhoto ? act('aPhoto', 'camera', '拍照') : '') +
+    act('aQr', 'qr', 'QR') +
+    (can(state.me.role, 'case.open') && assetStatus(main) !== '報廢' ? act('aCase', 'alert', openCases.length ? '異常 ' + openCases.length : '登記異常') : '') +
+    '</div></div>' +
+    groups +
+    (additions ? '<div class="group"><h2>增值紀錄</h2><ul class="list">' + additions + '</ul></div>' : '') +
     (type === 'CUSTODY' ? piecesCardHtml(main, pieces || []) : '') + caseHtml +
-    '<div class="card"><h2>建檔照片</h2><div id="photoBox"><p class="muted">載入中…</p></div>' +
-    (can(state.me.role, 'photo.upload') ? photoButtonsHtml() : '') + '<ul class="list" id="upList"></ul></div>' +
-    '<div class="card"><h2>管理</h2>' + invHtml + '<div class="row">' +
-    (can(state.me.role, 'asset.edit') ? '<button class="primary" id="aEdit">編輯</button>' : '') +
-    '<button type="button" id="aInv"' + (batches.length ? '' : ' disabled title="沒有進行中的盤點批次"') + '>盤點</button>' +
-    (type === 'FIXED' ? '<a class="btn" href="#/fixed/' + encodeURIComponent(main['資產編號']) + '">借用與送修紀錄</a>' : '') +
-    (can(state.me.role, 'case.open') && assetStatus(main) !== '報廢' ? '<button type="button" id="aCase">登記異常' + (openCases.length ? '（處理中 ' + openCases.length + '）' : '') + '</button>' : '') +
-    '<button type="button" id="aQr">顯示 QR</button>' +
-    (can(state.me.role, 'log.view') ? '<a class="btn" href="#/logs/' + encodeURIComponent(assetKey(type, main)) + '">操作紀錄</a>' : '') + '</div></div>' +
-    '<a class="btn" href="#/assets">回資產清單</a>';
+    menuRows([].concat(
+      type === 'FIXED' ? [{ href: '#/fixed/' + encodeURIComponent(main['資產編號']), title: '借用與送修紀錄', sub: '學校借用記錄表', icon: 'swap' }] : [],
+      can(state.me.role, 'log.view') ? [{ href: '#/logs/' + encodeURIComponent(assetKey(type, main)), title: '操作紀錄', sub: '這件資產的所有修改', icon: 'history' }] : [])) +
+    '<div class="group photos"><button type="button" class="disclose" id="aPhotos" aria-expanded="false" aria-controls="photoPanel">' + icon('camera', true) +
+    '<span class="tx">建檔照片</span>' + icon('chev', true) + '</button><div id="photoPanel" hidden><div id="photoBox"><p class="muted">載入中…</p></div>' +
+    (canPhoto ? photoButtonsHtml() : '') + '<ul class="list" id="upList"></ul></div></div>' +
+    '<p class="meta muted" style="margin:8px 4px">版本 ' + esc(main['版本']) + '｜最後修改 ' + esc(main['修改時間'] || main['建立時間']) + ' ' +
+    esc(main['修改者'] || main['建立者']) + (main['最後匯入批次'] ? '｜匯入批次 ' + esc(main['最後匯入批次']) : '') + '</p>';
+  // 照片收在最下面，點開才載入
+  const photoKey = photoAssetKey(type, main);
+  let photosLoaded = false;
+  const openPhotos = (open) => {
+    $('#photoPanel').hidden = !open;
+    $('#aPhotos').setAttribute('aria-expanded', String(open));
+    if (open && !photosLoaded) { photosLoaded = true; loadPhotos(type, photoKey); }
+  };
+  $('#aPhotos').onclick = () => openPhotos($('#photoPanel').hidden);
+  if (canPhoto) {
+    bindPhotoButtons(type, photoKey);
+    $('#aPhoto').onclick = () => { openPhotos(true); $('#pCam').click(); };
+  }
   if (type === 'CUSTODY' && $('#pcNew')) $('#pcNew').onclick = () => createPiecesDialog(main, pieces || []);
   $('#aQr').onclick = () => showQrDialog(type, main);
   if (batches.length) $('#aInv').onclick = () => inventoryDialog(type, main, batches, () => viewAsset(view, [ASSET_TYPES[type].qr, assetKey(type, main)]));
   if ($('#aCase')) $('#aCase').onclick = () => openCaseDialog(type, main, {}, () => viewAsset(view, [ASSET_TYPES[type].qr, assetKey(type, main)]));
-  const photoKey = photoAssetKey(type, main);
-  loadPhotos(type, photoKey);
-  if (can(state.me.role, 'photo.upload')) bindPhotoButtons(type, photoKey);
   const editBtn = $('#aEdit');
   if (editBtn) editBtn.onclick = () => editAsset(type, main, managers, (updated) => {
     rows[0] = updated;
@@ -1163,9 +1315,11 @@ async function viewAssets(view) {
   const type = ASSET_TYPES[saved] ? saved : 'FIXED';
   state.assetUi = state.assetUi || {};
   const ui = state.assetUi[type] || (state.assetUi[type] = { f: {}, shown: LIST_PAGE, selected: new Set() });
-  view.innerHTML = '<h1>資產清單</h1><div class="tabs">' + Object.keys(ASSET_TYPES).map((t) =>
-    '<button type="button" data-type="' + t + '" class="' + (t === type ? 'on' : '') + '">' + ASSET_TYPES[t].label + '</button>').join('') +
-    '<button type="button" id="lReload" title="重新載入">重新整理</button></div><div id="lBody"><p class="muted">載入中…</p></div>';
+  view.innerHTML = '<div class="row spread"><h1>資產清單</h1><span class="row"><span id="lNewBox"></span>' +
+    '<button type="button" id="lReload" title="重新載入" aria-label="重新整理">' + icon('refresh', true) + '</button></span></div>' +
+    '<div class="seg" role="group" aria-label="類型">' + Object.keys(ASSET_TYPES).map((t) =>
+    '<button type="button" data-type="' + t + '" aria-pressed="' + (t === type) + '">' + ASSET_TYPES[t].label + '</button>').join('') +
+    '</div><div id="lBody"><p class="muted">載入中…</p></div>';
   view.querySelectorAll('[data-type]').forEach((b) => {
     b.onclick = () => { storeSet('asset.listType', b.dataset.type); viewAssets(view); };
   });
@@ -1188,12 +1342,15 @@ function renderAssetList(type, data, ui) {
   const rows = data.rows;
   const mgrOpts = [{ value: 'me', label: '我經管的' }, { value: 'none', label: '未指定經管人' }]
     .concat(data.managers.map((m) => ({ value: m.email, label: '經管人：' + (m.name || m.email) })));
-  const newItem = type === 'ITEM' && can(state.me.role, 'asset.edit')
-    ? '<div class="row" style="margin-bottom:10px"><button type="button" class="primary" id="iNew">＋ 新增系所物品</button>' +
-      '<span class="meta muted">保管品的單件請到該保管品頁面「建立單件」</span></div>' : '';
-  $('#lBody').innerHTML = newItem + '<div class="card filters">' +
-    '<input id="fQ" type="search" placeholder="搜尋編號、名稱、規格、序號、位置、保管人…" value="' + esc(f.q || '') + '">' +
-    '<div class="fgrid">' +
+  // 新增系所物品放標題列；保管品的單件到該保管品頁「建立單件」
+  $('#lNewBox').innerHTML = type === 'ITEM' && can(state.me.role, 'asset.edit')
+    ? '<button type="button" class="primary" id="iNew" title="保管品的單件請到該保管品頁面「建立單件」">＋ 新增</button>' : '';
+  $('#lBody').innerHTML = '<div class="searchrow"><label class="field">' + icon('search', true) +
+    '<input id="fQ" type="search" placeholder="編號、名稱、規格、序號、位置、保管人" aria-label="搜尋" value="' + esc(f.q || '') + '"></label>' +
+    '<button type="button" id="fOpen">' + icon('filter', true) + '篩選<span class="badge" id="fCount" hidden></span></button></div>' +
+    '<div class="active-filters" id="fChips"></div>' +
+    '<dialog class="sheet" id="fSheet" aria-labelledby="fSheetTitle"><div class="row spread"><h2 id="fSheetTitle">篩選</h2>' +
+    '<button type="button" id="fClose" aria-label="關閉">' + icon('x', true) + '</button></div><div class="fgrid">' +
     sel('fMgr', '經管人', mgrOpts, '<option value="">經管人：不限</option>') +
     sel('fStatus', '狀態', distinctValues(rows, '狀態'), '<option value="">狀態：不限</option>') +
     sel('fDept', '部門代號', distinctValues(rows, '部門代號'), '<option value="">部門：不限</option>') +
@@ -1209,10 +1366,37 @@ function renderAssetList(type, data, ui) {
       { value: '退回', label: '被退回' }, { value: '異常', label: '結果異常' }], '<option value="">盤點（' + esc(data.inventory.batch['名稱']) + '）：不限</option>') : '') +
     '<label class="radio"><input type="checkbox" data-c="已移位"' + (f['已移位'] ? ' checked' : '') + '> 只看實際位置和清冊不同</label>' +
     '<label class="radio"><input type="checkbox" data-c="待確認"' + (f['待確認'] ? ' checked' : '') + '> 只看清冊沒有（待確認）</label>' +
-    '</div></div><div id="lResult"></div>';
+    '</div><div class="row spread" style="margin-top:14px"><button type="button" id="fReset">清除全部</button>' +
+    '<button type="button" class="primary" id="fDone">看結果</button></div></dialog><div id="lResult"></div>';
 
   if ($('#iNew')) $('#iNew').onclick = () => createItemDialog(data.managers);
-  const update = () => { ui.shown = LIST_PAGE; drawAssetResults(type, data, ui); };
+  // 已套用的條件：下拉選單取選項文字，勾選框取標籤文字；點 × 清除
+  const drawChips = () => {
+    const chips = [];
+    document.querySelectorAll('#lBody select[data-f]').forEach((el) => {
+      if (el.value) chips.push({ key: el.dataset.f, text: el.options[el.selectedIndex].text, clear: () => { el.value = ''; f[el.dataset.f] = ''; } });
+    });
+    document.querySelectorAll('#lBody input[data-c]').forEach((el) => {
+      if (el.checked) chips.push({ key: el.dataset.c, text: el.parentNode.textContent.trim(), clear: () => { el.checked = false; f[el.dataset.c] = false; } });
+    });
+    $('#fCount').hidden = !chips.length;
+    $('#fCount').textContent = chips.length;
+    $('#fChips').innerHTML = chips.map((c, i) => '<button type="button" class="fchip" data-i="' + i + '" aria-label="移除條件 ' + esc(c.text) + '">' +
+      esc(c.text) + icon('x', true) + '</button>').join('');
+    $('#fChips').querySelectorAll('[data-i]').forEach((b) => { b.onclick = () => { chips[+b.dataset.i].clear(); update(); }; });
+  };
+  const update = () => { ui.shown = LIST_PAGE; drawChips(); drawAssetResults(type, data, ui); };
+  $('#fOpen').onclick = () => $('#fSheet').showModal();
+  $('#fDone').onclick = () => $('#fSheet').close();
+  $('#fClose').onclick = () => $('#fSheet').close();
+  $('#fSheet').addEventListener('click', (ev) => { if (ev.target === $('#fSheet')) $('#fSheet').close(); });
+  $('#fReset').onclick = () => {
+    Object.keys(f).forEach((k) => { if (k !== 'q') delete f[k]; });
+    document.querySelectorAll('#lBody select[data-f]').forEach((el) => { el.value = ''; });
+    document.querySelectorAll('#lBody input[data-c]').forEach((el) => { el.checked = false; });
+    update();
+  };
+  drawChips();
   let timer;
   $('#fQ').oninput = () => { f.q = $('#fQ').value; clearTimeout(timer); timer = setTimeout(update, 200); };
   document.querySelectorAll('#lBody select[data-f]').forEach((el) => {
@@ -1248,14 +1432,15 @@ function drawAssetResults(type, data, ui) {
     const nPhoto = ((data.photoCounts || {})[type + ':' + assetKey(type, r)] || {})['建檔'] || 0;
     return '<li class="asset-item">' +
       (canEdit ? '<input type="checkbox" data-k="' + esc(k) + '" data-v="' + esc(r['版本']) + '"' + (ui.selected.has(k) ? ' checked' : '') + ' aria-label="勾選">' : '') +
-      '<a href="#/asset/' + prefix + '/' + encodeURIComponent(assetKey(type, r)) + '"><div><strong>' + title + '</strong></div>' +
+      '<a href="#/asset/' + prefix + '/' + encodeURIComponent(assetKey(type, r)) + '"><span class="kind sm">' + kindIcon(assetKind(type, r)) + '</span><span class="ab">' +
+      '<div><strong>' + title + '</strong></div>' +
       '<div class="meta">' + meta.filter(Boolean).map(esc).join('｜') + '</div>' +
       '<div class="row chips">' + statusChips(r) + (mgr ? '<span class="chip">經管：' + esc(mgr) + '</span>' : '') +
       (type === 'ITEM' ? '<span class="chip">' + esc(itemLoanPolicy(r, data.defaultUnit).unit) + (itemLoanPolicy(r, data.defaultUnit).needApproval ? '・主管簽' : '') + '</span>' : '') +
       (nPhoto ? '<span class="chip">建檔照片 ' + nPhoto + '</span>' : '') + (inv.results ? inventoryChips(inv.results[assetKey(type, r)]) : '') +
       (inv.openCases[type + ':' + assetKey(type, r)] ? '<span class="chip bad">異常處理中</span>' : '') +
-      (inv.loans[assetKey(type, r)] ? '<span class="chip ' + (inv.loans[assetKey(type, r)].overdue ? 'bad' : 'accent') + '">' + esc(inv.loans[assetKey(type, r)].id) +
-        ' 還 ' + esc(inv.loans[assetKey(type, r)].due) + (inv.loans[assetKey(type, r)].overdue ? ' 逾期' : '') + '</span>' : '') + '</div></a></li>';
+      (inv.loans[assetKey(type, r)] ? '<span class="chip ' + (inv.loans[assetKey(type, r)].overdue ? 'bad' : 'warn') + '">' + esc(inv.loans[assetKey(type, r)].id) +
+        ' 還 ' + esc(inv.loans[assetKey(type, r)].due) + (inv.loans[assetKey(type, r)].overdue ? ' 逾期' : '') + '</span>' : '') + '</div></span></a></li>';
   }).join('');
 
   $('#lResult').innerHTML = '<div class="row spread meta" style="margin:4px 2px 8px"><span>共 ' + list.length + ' 筆' +
@@ -2616,7 +2801,10 @@ function more(n) {
   restoreToken();
   renderWho();
   initGoogle();
-  window.addEventListener('hashchange', render);
+  state.navCount = 1;
+  window.addEventListener('hashchange', () => { state.navCount++; render(); });
+  $('#back').onclick = goBack;
+  $('#langBtn').onclick = () => { setLang(isEn() ? 'zh' : 'en'); renderWho(); render(); };
   if (state.token) await loadMe();
   render();
 })();

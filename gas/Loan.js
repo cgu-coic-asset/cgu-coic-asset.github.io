@@ -478,12 +478,20 @@ function loanReturn_(payload, actor) {
 /** 首頁提醒（Admin、Super）。 */
 function loanReminders_() {
   const today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
-  const r = loanReminders(readRows_(loanSheet_()), today, setting_('申請提醒天數'));
+  const loans = readRows_(loanSheet_());
+  const r = loanReminders(loans, today, setting_('申請提醒天數'));
   const slim = function (x) {
     const l = x.loan;
     return { id: l['借用單號'], name: l['借用人姓名'], phone: l['手機'], from: l['預計借出日'], due: l['預計歸還日'], applied: l['申請時間'], days: x.days };
   };
-  return { stale: r.stale.map(slim), overdue: r.overdue.map(slim) };
+  // 首頁數字卡：申請中、借出中、逾期、異常處理中
+  const counts = {
+    applied: loans.filter(function (l) { return l['狀態'] === LOAN_APPLIED; }).length,
+    out: loans.filter(function (l) { return l['狀態'] === LOAN_OUT; }).length,
+    overdue: r.overdue.length,
+    openCases: readRows_(caseSheet_()).filter(isCaseOpen).length,
+  };
+  return { stale: r.stale.map(slim), overdue: r.overdue.map(slim), counts: counts };
 }
 
 /** 清單用：借出中的系所物品 → { 單號, 預計歸還日, 逾期 }。 */
