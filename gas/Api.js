@@ -13,6 +13,8 @@ function actions_() {
         return me;
       },
     },
+    // 合併讀取（前端預先載入用）：一次跑多個可快取的讀取動作，各自檢查權限
+    'batch': { handler: batch_ },
     // 帳號：Super 管全部，Admin 只能管 User（細部檢查在 Admin.js）
     'admin.list': { perm: 'user.manage', handler: adminList_ },
     'admin.add': { perm: 'user.manage', write: true, handler: adminAdd_ },
@@ -123,4 +125,25 @@ function handleRequest_(req) {
     bumpDataVersion_();
     lock.releaseLock();
   }
+}
+
+var BATCH_MAX = 8;
+
+/** payload：{ calls: [{ action, payload }] }；回傳 { results: [{ ok, data } | { ok: false, error }] }，順序同 calls。 */
+function batch_(payload, actor) {
+  const calls = (payload.calls || []).slice(0, BATCH_MAX);
+  const defs = actions_();
+  return {
+    results: calls.map(function (c) {
+      try {
+        const def = defs[c.action];
+        if (!def || def.write || RESPONSE_CACHE_ACTIONS.indexOf(c.action) === -1) throw new AppError('BAD_REQUEST', '不能合併讀取：' + c.action);
+        if (def.perm && !can(actor.role, def.perm)) throw new AppError(actor.loggedIn ? 'FORBIDDEN' : 'UNAUTHENTICATED');
+        const req = { action: c.action, payload: c.payload || {} };
+        return { ok: true, data: cachedResponse_(req, actor, function () { return def.handler(req.payload, actor); }) };
+      } catch (e) {
+        return toErrorResponse(e);
+      }
+    }),
+  };
 }

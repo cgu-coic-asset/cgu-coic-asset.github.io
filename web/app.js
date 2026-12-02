@@ -66,7 +66,7 @@ class ApiError extends Error {
 }
 
 /** 只讀取的動作；其他動作（寫入）送出前清掉畫面快取。 */
-const READ_ACTIONS = new Set(['version', 'whoami', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
+const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
   'asset.list', 'asset.get', 'photo.list', 'photo.get', 'fixed.records', 'managed.overview', 'selfcheck.data', 'loan.list', 'loan.get',
   'loan.reminders', 'loan.lookup', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
   'system.status', 'system.alerts', 'handover.status', 'handover.preview', 'handover.download', 'import.current']);
@@ -85,7 +85,10 @@ async function api(action, payload, opts) {
     throw new ApiError('NETWORK', '無法連線，請確認網路後再試');
   }
   const r = await res.json();
-  if (r.ok) return r.data;
+  if (r.ok) {
+    if (!READ_ACTIONS.has(action)) schedulePrefetch(1500);
+    return r.data;
+  }
   const err = r.error || {};
   if (err.code === 'UNAUTHENTICATED' && state.token) signedOut(err.message);
   throw new ApiError(err.code, err.message || ERROR_MESSAGES.INTERNAL, err.detail);
@@ -94,6 +97,7 @@ async function api(action, payload, opts) {
 // ---------- 畫面快取：看過的頁面先顯示上次的資料，背景再抓新的 ----------
 
 const viewCache = new Map();
+const viewInflight = new Map();
 let viewCacheGen = 0;
 const VIEW_CACHE_FRESH_MS = 15000;
 
@@ -132,9 +136,78 @@ async function apiView(action, payload, rerun, opts) {
     }
     return JSON.parse(hit.json);
   }
+  // 預先載入正在抓這一份：等它，不重複發請求
+  if (viewInflight.has(key)) {
+    try { return JSON.parse(await viewInflight.get(key)); } catch (e) { /* 預先載入失敗就自己抓 */ }
+  }
   const d = await api(action, payload);
   remember(JSON.stringify(d));
   return d;
+}
+
+// ---------- 預先載入：登入後與每次寫入後，背景一次抓好常用頁面的資料 ----------
+
+let prefetchTimer = null;
+
+function schedulePrefetch(ms) {
+  clearTimeout(prefetchTimer);
+  prefetchTimer = setTimeout(prefetch, ms || 300);
+}
+
+/** 依角色決定要先抓哪些（鍵和 apiView／loadAssets 用的一樣）。 */
+function prefetchCalls(me) {
+  const calls = [];
+  const add = (action, payload, perm) => { if (can(me.role, perm)) calls.push({ action, payload: payload || {} }); };
+  add('loan.reminders', {}, 'loan.manage');
+  add('loan.list', {}, 'loan.manage');
+  if (me.temp !== false) add('temp.list', {}, 'loan.manage');
+  add('managed.overview', {}, 'asset.view');
+  add('case.list', {}, 'case.open');
+  add('inventory.batches', {}, 'inventory.record');
+  if (me.role === ROLE_USER) add('my.assets', {}, 'self.view');
+  const type = ASSET_TYPES[storeGet('asset.listType')] ? storeGet('asset.listType') : 'FIXED';
+  if (can(me.role, 'asset.view') && !(state.assets && state.assets[type])) calls.push({ action: 'asset.list', payload: { type } });
+  return calls.filter((c) => c.action === 'asset.list' || !viewCache.has(c.action + ' ' + JSON.stringify(c.payload)));
+}
+
+async function prefetch() {
+  const me = state.me;
+  if (!me || !me.loggedIn || me.role === ROLE_GUEST) return;
+  const calls = prefetchCalls(me);
+  if (!calls.length) return;
+  const gen = viewCacheGen;
+  const keys = calls.map((c) => c.action + ' ' + JSON.stringify(c.payload));
+  const p = api('batch', { calls });
+  const assetCall = calls.find((c) => c.action === 'asset.list');
+  if (assetCall) assetsInflight[assetCall.payload.type] = p;
+  // 每一份各自的等待點，畫面這時點進去就等這一份
+  keys.forEach((k, i) => {
+    if (calls[i].action !== 'asset.list') {
+      viewInflight.set(k, p.then((r) => {
+        if (!r.results[i].ok) throw new Error('prefetch');
+        return JSON.stringify(r.results[i].data);
+      }));
+    }
+  });
+  try {
+    const r = await p;
+    if (gen !== viewCacheGen) return; // 期間有寫入，這批可能是舊的
+    r.results.forEach((res, i) => {
+      if (!res.ok) return;
+      if (calls[i].action === 'asset.list') {
+        state.assets = state.assets || {};
+        state.assets[calls[i].payload.type] = res.data;
+        rememberUnits(res.data);
+      } else {
+        viewCache.set(keys[i], { json: JSON.stringify(res.data), at: Date.now() });
+      }
+    });
+  } catch (e) {
+    /* 預先載入失敗不影響使用 */
+  } finally {
+    keys.forEach((k) => viewInflight.delete(k));
+    if (assetCall) delete assetsInflight[assetCall.payload.type];
+  }
 }
 
 // ---------- 登入 ----------
@@ -155,6 +228,7 @@ async function onCredential(resp) {
   storeSet(TOKEN_KEY, resp.credential);
   await loadMe();
   render();
+  schedulePrefetch(300);
 }
 
 async function loadMe() {
@@ -1444,9 +1518,16 @@ function showPhoto(type, key, p) {
 
 const LIST_PAGE = 100;
 
+const assetsInflight = {};
+
 async function loadAssets(type, force) {
   state.assets = state.assets || {};
   if (!force && state.assets[type]) return state.assets[type];
+  // 預先載入正在抓這一類：等它
+  if (!force && assetsInflight[type]) {
+    await assetsInflight[type].catch(() => {});
+    if (state.assets[type]) return state.assets[type];
+  }
   const data = await api('asset.list', { type }, { fresh: !!force });
   state.assets[type] = data;
   rememberUnits(data);
@@ -3429,10 +3510,12 @@ function more(n) {
     render();
     const before = JSON.stringify(known);
     loadMe().then(() => { if (JSON.stringify(state.me) !== before) render(); });
+    schedulePrefetch(300);
     return;
   }
   if (state.token) await loadMe();
   render();
+  schedulePrefetch(300);
 })();
 
 // ---------- 資產自主盤點資料表（M3-01） ----------
