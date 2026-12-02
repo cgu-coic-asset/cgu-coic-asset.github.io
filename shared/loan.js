@@ -264,8 +264,10 @@ function statusAfterReturn(openCaseCount) {
 }
 
 /** 借出中且預計歸還日已過（今天還不算逾期）。 */
+/** 逾期：過了預計歸還日，或先借後補簽過了補簽期限還沒補簽。 */
 function isLoanOverdue(loan, today) {
-  return loan['狀態'] === LOAN_OUT && !!normalizeDate(loan['預計歸還日']) && loan['預計歸還日'] < today;
+  if (loan['狀態'] !== LOAN_OUT) return false;
+  return (!!normalizeDate(loan['預計歸還日']) && loan['預計歸還日'] < today) || isApprovalLate(loan, today);
 }
 
 /**
@@ -276,14 +278,17 @@ function loanReminders(loans, today, remindDays) {
   const limit = n > 0 ? n : 3;
   const stale = [];
   const overdue = [];
+  const pending = [];
   (loans || []).forEach(function (l) {
     const age = applicationAgeDays(l, today);
     if (age > limit) stale.push({ loan: l, days: age });
-    if (isLoanOverdue(l, today)) overdue.push({ loan: l, days: daysBetween(l['預計歸還日'], today) });
+    if (isLoanOverdue(l, today)) overdue.push({ loan: l, days: Math.max(daysBetween(l['預計歸還日'], today), isApprovalLate(l, today) ? daysBetween(l['補簽期限'], today) : 0) });
+    if (isApprovalPending(l)) pending.push({ loan: l, days: daysBetween(today, l['補簽期限'] || today) });
   });
   stale.sort(function (a, b) { return b.days - a.days; });
   overdue.sort(function (a, b) { return b.days - a.days; });
-  return { stale: stale, overdue: overdue };
+  pending.sort(function (a, b) { return a.days - b.days; });
+  return { stale: stale, overdue: overdue, pending: pending };
 }
 
 /** 借用單第 1 頁最多直接列幾件；超過就第 1 頁只印概要，細項另起頁。 */
@@ -408,10 +413,57 @@ function reallocateItems(details, items, reserved) {
   return { picked: picked, missing: missing };
 }
 
+// ----- 借出簽核與先借後補簽（M2-13）-----
+
+var SIGN_YES = '是';
+var SIGN_NO = '否';
+var SIGN_NA = '不適用';
+/** 先借後補簽的期限天數（設定「補簽天數」空白時用這個）。 */
+var LATE_SIGN_DAYS = 7;
+
+function lateSignDays(settingText) {
+  const n = parseInt(settingText, 10);
+  return n > 0 ? n : LATE_SIGN_DAYS;
+}
+
+/**
+ * 借出時的簽核檢查。signs：{ advisor, supervisor }（布林）；scanCount：已上傳的簽核單數。
+ * 學生要指導教授已簽；需主管簽核的單主管沒簽＝先借後補簽（允許）；一定要先上傳簽好的 L01。
+ * 回傳 { errors, fields（寫入借用單的簽核欄位，不含期限）, pending }。
+ */
+function checkoutApproval(loan, signs, scanCount) {
+  const errors = [];
+  const staff = loan['身分'] === LOAN_IDENTITY_STAFF;
+  const needSup = loan['需主管簽核'] === '是';
+  const s = signs || {};
+  if (!staff && !s.advisor) errors.push('學生借用須指導教授已簽');
+  if (!(scanCount > 0)) errors.push('請先上傳簽好的借用申請單（L01）');
+  const fields = {
+    '指導教授已簽': staff ? SIGN_NA : (s.advisor ? SIGN_YES : SIGN_NO),
+    '主管已簽': needSup ? (s.supervisor ? SIGN_YES : SIGN_NO) : SIGN_NA,
+  };
+  return { errors: errors, fields: fields, pending: needSup && !s.supervisor };
+}
+
+/** 借出中但主管還沒補簽。 */
+function isApprovalPending(loan) {
+  return loan['狀態'] === LOAN_OUT && loan['主管已簽'] === SIGN_NO;
+}
+
+/** 補簽期限已過還沒補簽（當逾期處理）。 */
+function isApprovalLate(loan, today) {
+  return isApprovalPending(loan) && !!normalizeDate(loan['補簽期限']) && loan['補簽期限'] < today;
+}
+
+function addDays(dateText, days) {
+  return new Date(Date.parse(dateText + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
     isLoanOverdue, loanReminders,
     SLIP_INLINE_MAX, SLIP_ROWS_PER_PAGE, loanItemSummary, loanSlipPages,
+    SIGN_YES, SIGN_NO, SIGN_NA, LATE_SIGN_DAYS, lateSignDays, checkoutApproval, isApprovalPending, isApprovalLate, addDays,
     VOID_REASONS, VOID_REASON_EXPIRED, VOID_KEEP_DAYS, voidKeepDays, voidReasonError, voidDaysLeft, isVoidPurgeDue, reapplyDates, reallocateItems,
     RETURN_MIN_PHOTOS, RETURN_CONDITIONS, RETURN_CASE_TYPES, returnErrors, statusAfterReturn,
     CHECKOUT_MIN_PHOTOS, checkoutErrors,

@@ -180,3 +180,24 @@ test('重新申請配物品：原件優先、同款替代、不夠列缺少', ()
   assert.deepStrictEqual(r.picked.map((x) => x['物品ID']), ['I4', 'I3', 'I5']);
   assert.deepStrictEqual(r.missing, [{ name: 'HDMI 線', spec: '', count: 1 }]);
 });
+
+test('借出簽核：學生要指導教授、要先上傳 L01、主管沒簽＝先借後補簽', () => {
+  const stu = { '身分': '學生', '需主管簽核': '是' };
+  let r = L.checkoutApproval(stu, { advisor: false, supervisor: false }, 0);
+  assert.strictEqual(r.errors.length, 2);
+  r = L.checkoutApproval(stu, { advisor: true, supervisor: false }, 1);
+  assert.deepStrictEqual([r.errors.length, r.pending, r.fields['主管已簽'], r.fields['指導教授已簽']], [0, true, '否', '是']);
+  r = L.checkoutApproval({ '身分': '教職員', '需主管簽核': '否' }, {}, 1);
+  assert.deepStrictEqual([r.errors.length, r.pending, r.fields['指導教授已簽'], r.fields['主管已簽']], [0, false, '不適用', '不適用']);
+});
+
+test('先借後補簽過期限算逾期、首頁列待補簽核', () => {
+  const l = { '借用單號': 'L1', '狀態': '借出中', '預計歸還日': '2027-01-31', '主管已簽': '否', '補簽期限': '2026-12-09' };
+  assert.strictEqual(L.isLoanOverdue(l, '2026-12-09'), false);
+  assert.strictEqual(L.isLoanOverdue(l, '2026-12-10'), true);
+  const r = L.loanReminders([l], '2026-12-05', 3);
+  assert.deepStrictEqual([r.pending.length, r.pending[0].days, r.overdue.length], [1, 4, 0]);
+  assert.strictEqual(L.loanReminders([l], '2026-12-12', 3).overdue[0].days, 3);
+  assert.strictEqual(L.isApprovalPending(Object.assign({}, l, { '主管已簽': '是' })), false);
+  assert.strictEqual(L.addDays('2026-12-30', 7), '2027-01-06');
+});

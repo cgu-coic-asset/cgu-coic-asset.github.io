@@ -48,6 +48,7 @@ function actions_() {
     'loan.return': { perm: 'loan.manage', write: true, handler: loanReturn_ },
     // 作廢（申請中 → 回收區）、從回收區重新申請、Super 立即永久刪除
     'loan.void': { perm: 'loan.manage', write: true, handler: loanVoid_ },
+    'loan.approve': { perm: 'loan.manage', write: true, handler: loanApprove_ },
     'loan.reapply': { perm: 'loan.manage', write: true, handler: loanReapply_ },
     'loan.purge': { perm: 'loan.purge', write: true, handler: loanPurge_ },
     // 臨時借用（建檔期間）：管理者代填，不改資產狀態；開關只有 Super

@@ -320,7 +320,8 @@ function loanCheckout_(payload, actor) {
     });
     return { detailId: l.detailId, itemId: String(l.itemId || ''), verified: !!l.verified, photoCount: ok.length, photoIds: ok.map(function (p) { return p['照片編號']; }) };
   });
-  const errs = checkoutErrors(details, lines);
+  const approval = checkoutApproval(loan, payload.signs, String(loan['簽核單'] || '').split(',').filter(Boolean).length);
+  const errs = checkoutErrors(details, lines).concat(approval.errors);
   if (errs.length) throw new AppError('BAD_REQUEST', errs.join('；'), { errors: errs });
 
   const ish = itemSheet_();
@@ -373,8 +374,10 @@ function loanCheckout_(payload, actor) {
     addLoanARecord_(p.fixed, loan, p.d, actor, nowText);
     logs.push({ action: '借出', objectType: '固定資產', key: p.fixed['資產編號'], before: fr.before, after: Object.assign({ 借用單: id, 系所物品: p.it['系所編號'] || p.it['物品ID'] }, fr.after) });
   });
-  const lr = applyChanges(loan, { '狀態': LOAN_OUT, '借出時間': nowText, '備註': [loan['備註'], payload.note].filter(Boolean).join('；').slice(0, 300) },
-    ['狀態', '借出時間', '備註'], actor.email, nowText);
+  const today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  const loanChanges = Object.assign({ '狀態': LOAN_OUT, '借出時間': nowText, '備註': [loan['備註'], payload.note].filter(Boolean).join('；').slice(0, 300),
+    '補簽期限': approval.pending ? addDays(today, lateSignDays(setting_('補簽天數'))) : '' }, approval.fields);
+  const lr = applyChanges(loan, loanChanges, Object.keys(loanChanges), actor.email, nowText);
   writeRow_(sh, loan._row, lr.row);
   logs.unshift({ action: '借用單借出', objectType: '借用單', key: id, before: lr.before, after: Object.assign({ 件數: logs.length }, lr.after) });
   writeLogs_(actor, logs, payload.note || '');
@@ -497,16 +500,18 @@ function loanReminders_() {
   const r = loanReminders(loans, today, setting_('申請提醒天數'));
   const slim = function (x) {
     const l = x.loan;
-    return { id: l['借用單號'], name: l['借用人姓名'], phone: l['手機'], from: l['預計借出日'], due: l['預計歸還日'], applied: l['申請時間'], days: x.days };
+    return { id: l['借用單號'], name: l['借用人姓名'], phone: l['手機'], from: l['預計借出日'], due: l['預計歸還日'], applied: l['申請時間'], days: x.days,
+      signBy: l['補簽期限'] || '', signLate: isApprovalLate(l, today) };
   };
   // 首頁數字卡：申請中、借出中、逾期、異常處理中
   const counts = {
     applied: loans.filter(function (l) { return l['狀態'] === LOAN_APPLIED; }).length,
     out: loans.filter(function (l) { return l['狀態'] === LOAN_OUT; }).length,
     overdue: r.overdue.length,
+    pending: r.pending.length,
     openCases: readRows_(caseSheet_()).filter(isCaseOpen).length,
   };
-  return { stale: r.stale.map(slim), overdue: r.overdue.map(slim), counts: counts };
+  return { stale: r.stale.map(slim), overdue: r.overdue.map(slim), pending: r.pending.map(slim), counts: counts };
 }
 
 /** 清單用：借出中的系所物品 → { 單號, 預計歸還日, 逾期 }。 */
@@ -616,4 +621,17 @@ function loanReapply_(payload, actor) {
   purgeLoan_(findLoan_(id), actor, '借用單重新申請', '重新申請為 ' + newIds.join('、'), '網頁',
     { 新單號: newIds.join('、'), 缺少: alloc.missing.map(function (m) { return m.name + (m.spec ? '（' + m.spec + '）' : '') + ' ' + m.count; }).join('、') });
   return Object.assign(res, { from: id, missing: alloc.missing });
+}
+
+/** 先借後補簽：主管補簽了（簽好的單請先上傳）。payload：{ id, version }。 */
+function loanApprove_(payload, actor) {
+  const loan = findLoan_(payload.id);
+  const conflict = checkVersion(loan, payload.version);
+  if (conflict) throw new AppError('VERSION_CONFLICT', undefined, conflict);
+  if (!isApprovalPending(loan)) throw new AppError('BAD_REQUEST', '這張單沒有待補簽核');
+  const nowText = now_();
+  const r = applyChanges(loan, { '主管已簽': SIGN_YES, '補簽完成時間': nowText }, ['主管已簽', '補簽完成時間'], actor.email, nowText);
+  writeRow_(loanSheet_(), loan._row, r.row);
+  writeLog_(actor, '借用單補簽核', '借用單', loan['借用單號'], r.before, r.after, '', '網頁');
+  return loanGet_({ id: loan['借用單號'] });
 }

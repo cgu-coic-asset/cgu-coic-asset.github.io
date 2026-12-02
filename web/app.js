@@ -341,6 +341,7 @@ const routes = [
   { re: /^#\/fixed\/([^/]+)$/, view: viewFixedRecords, perm: 'fixed.record' },
   { re: /^#\/loans\/([^/]+)$/, view: viewLoan, perm: 'loan.manage' },
   { re: /^#\/loans\/([^/]+)\/print$/, view: viewLoanPrint, perm: 'loan.manage' },
+  { re: /^#\/loans\/([^/]+)\/l05$/, view: viewLoanL05, perm: 'loan.manage' },
   { re: /^#\/admins$/, view: viewAdmins, perm: 'user.manage' },
   { re: /^#\/mine$/, view: viewMine, perm: 'self.view' },
   { re: /^#\/import$/, view: viewImport, perm: 'asset.import' },
@@ -523,12 +524,15 @@ async function loadReminders() {
     k.innerHTML = card(c.applied, '申請待借出', '#/loans', 'warn') + card(c.overdue, '逾期未還', '#/loans', 'bad') + card(c.openCases, '異常處理中', '#/cases', 'bad');
   } else if (k) k.remove(); // 舊版後端沒有統計
   const box = $('#reminders');
-  if (box && !r.stale.length && !r.overdue.length) box.innerHTML = '';
-  if (!box || (!r.stale.length && !r.overdue.length)) return;
+  const pending = (r.pending || []).filter((x) => !x.signLate); // 補簽逾期的已列在逾期
+  if (box && !r.stale.length && !r.overdue.length && !pending.length) box.innerHTML = '';
+  if (!box || (!r.stale.length && !r.overdue.length && !pending.length)) return;
   const item = (x, text) => '<li><a href="#/loans/' + encodeURIComponent(x.id) + '"><strong>' + esc(x.id) + ' ' + esc(x.name) + '</strong></a>' +
     '<div class="meta">' + text + '｜' + esc(x.phone) + '</div></li>';
   box.innerHTML = '<h3 class="sec">待處理</h3><div class="card"><ul class="list">' +
-    r.overdue.map((x) => item(x, '<span class="chip bad">逾期 ' + x.days + ' 天</span> 預計歸還 ' + esc(x.due))).join('') +
+    r.overdue.map((x) => item(x, x.signLate ? '<span class="chip bad">補簽逾期 ' + x.days + ' 天</span> 補簽期限 ' + esc(x.signBy)
+      : '<span class="chip bad">逾期 ' + x.days + ' 天</span> 預計歸還 ' + esc(x.due))).join('') +
+    pending.map((x) => item(x, '<span class="chip warn">待補簽核</span> 期限 ' + esc(x.signBy) + '（剩 ' + x.days + ' 天）')).join('') +
     r.stale.map((x) => item(x, '<span class="chip warn">申請中 ' + x.days + ' 天</span> 預計借出 ' + esc(x.from))).join('') + '</ul></div>';
 }
 
@@ -2515,6 +2519,24 @@ function bindLoanAdmin(view, data) {
       } catch (e) { ev.target.disabled = false; $('#vErr').textContent = e.message; }
     };
   };
+  if ($('#lnApprove')) {
+    $('#lnApprove').onclick = () => $('#lnApproveFile').click();
+    $('#lnApproveFile').onchange = async () => {
+      const file = $('#lnApproveFile').files[0];
+      $('#lnApproveFile').value = '';
+      if (!file) return;
+      try {
+        toast('上傳中…');
+        let blob = file, mime = file.type;
+        if (mime !== 'application/pdf') { blob = await compressImage(file, 2400, 0.85); mime = 'image/jpeg'; }
+        await api('loan.uploadScan', { id, base64: await blobToBase64(blob), mime, name: file.name });
+        const fresh = await api('loan.get', { id });
+        const r = await api('loan.approve', { id, version: fresh.loan['版本'] });
+        toast('已完成補簽核');
+        renderLoan(view, r);
+      } catch (e) { toast(e.message, true); }
+    };
+  }
   if ($('#lnPurge')) $('#lnPurge').onclick = () => {
     form.innerHTML = '<h2>永久刪除 ' + esc(id) + '</h2><p class="meta">借用單、明細與上傳過的簽核單都會刪除，不能復原（操作紀錄只留單號與件數）。</p>' +
       '<label for="pConfirm">輸入單號 ' + esc(id) + ' 確認</label><input id="pConfirm" autocomplete="off" autocapitalize="characters">' +
@@ -2581,7 +2603,8 @@ async function viewLoans(view) {
       return words.every((w) => text.indexOf(w) !== -1);
     });
     $('#loList').innerHTML = '<div class="card"><ul class="list">' + (list.map((l) => '<li><a href="#/loans/' + encodeURIComponent(l['借用單號']) + '" style="color:inherit;text-decoration:none">' +
-      '<div class="row spread"><strong>' + esc(l['借用單號']) + ' ' + esc(l['借用人姓名']) + '</strong><span class="chip">' + esc(l['狀態']) + '</span></div>' +
+      '<div class="row spread"><strong>' + esc(l['借用單號']) + ' ' + esc(l['借用人姓名']) + '</strong>' +
+      (isApprovalPending(l) ? '<span class="chip warn">待補簽核</span>' : '<span class="chip">' + esc(l['狀態']) + '</span>') + '</div>' +
       (l['狀態'] === LOAN_VOID ? '<div class="meta">' + esc(l['作廢原因'] || VOID_REASON_EXPIRED) + '｜' + voidLeftText(l, data.keepDays) + '</div>' : '') +
       '<div class="meta">' + esc(l['系所單位']) + '｜' + esc(l['預計借出日']) + ' ～ ' + esc(l['預計歸還日']) + '｜申請 ' + esc(String(l['申請時間']).slice(0, 16)) + '</div>' +
       '<div class="codes" style="margin-top:4px">' + l.items.map((i) => '<span class="chip">' + esc(i.code) + '</span>').join('') + '</div></a></li>').join('') ||
@@ -2598,6 +2621,91 @@ async function viewLoans(view) {
 function voidLeftText(l, keepDays) {
   const left = voidDaysLeft(l, taipeiToday(), keepDays);
   return left < 0 ? '沒有作廢時間，不會自動刪除' : left === 0 ? '今天會永久刪除' : '剩 ' + left + ' 天永久刪除';
+}
+
+async function viewLoanL05(view, params) {
+  view.innerHTML = '<p class="muted">載入中…</p>';
+  let data;
+  try { data = await apiView('loan.get', { id: params[0] }); } catch (e) {
+    view.innerHTML = '<div class="card"><p>' + esc(e.message) + '</p></div>';
+    return;
+  }
+  const id = data.loan['借用單號'];
+  if (!data.loan['借出時間']) {
+    view.innerHTML = '<div class="card"><p>這張單還沒借出，沒有借用證明。</p></div><a class="btn" href="#/loans/' + encodeURIComponent(id) + '">回借用單</a>';
+    return;
+  }
+  view.innerHTML = l05Html(data) +
+    '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">列印借用證明</button>' +
+    '<a class="btn" href="#/loans/' + encodeURIComponent(id) + '">回借用單</a></div>';
+  view.querySelectorAll('.slip-page').forEach((p, i) => { if (i) p.classList.add('pb'); });
+  $('#slipPrint').onclick = () => window.print();
+  drawSlipQrs(view);
+}
+
+/** 星期：「二 Tue」。 */
+function weekdayText(dateText) {
+  const d = new Date(Date.parse(dateText + 'T00:00:00Z')).getUTCDay();
+  return '日一二三四五六'[d] + ' <span class="en">' + ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d] + '</span>';
+}
+
+/** L05 借用證明（借用人收執）：應還日大字、借出物品、簽核狀態、待補簽核期限、借用人簽收與經手人簽名。 */
+function l05Html(data) {
+  const l = data.loan;
+  const id = l['借用單號'];
+  const items = data.details.filter((d) => d['狀態'] === DETAIL_OUT || d['狀態'] === DETAIL_RETURNED);
+  // 第 1 頁印前 8 件，其餘從第 2 頁起每頁 18 件
+  const rows = items.map((d, i) => ({ no: i + 1, d }));
+  const first = rows.slice(0, 8);
+  const rest = [];
+  for (let i = 8; i < rows.length; i += 18) rest.push(rows.slice(i, i + 18));
+  const total = 1 + rest.length;
+  const pageNo = (n) => '第 ' + n + '／' + total + ' 頁 <span class="en">Page ' + n + ' of ' + total + '</span>';
+  const unitName = data.unit || '';
+  const sup = supervisorTitle(findUnit(data.units, l['保管單位']));
+  const scans = String(l['簽核單'] || '').split(',').filter(Boolean).length;
+  const head = (n, sub) => '<div class="slip-head"><div class="slip-qr" data-qr="' + esc(loanQrUrl(id)) + '" aria-label="QR"></div>' +
+    '<div class="slip-title"><h1>' + esc(unitName) + ' 設備借用證明' + (sub ? '<small>' + sub + '</small>' : '') +
+    '<span class="en">' + esc(EN[unitName] || '') + ' — Equipment Loan Certificate</span></h1>' +
+    '<div class="meta">借用單號 <span class="en">Loan No.</span>：<strong class="slip-id">' + esc(id) + '</strong>　借出時間 <span class="en">Issued</span>：' +
+    esc(String(l['借出時間']).slice(0, 16)) + '</div></div>' +
+    '<div class="slip-form">表單 COIC-L05<br>版本 2026.12<br>借用人收執 <span class="en">Borrower copy</span><br>' + pageNo(n) + '</div></div>';
+  const colgroup = '<colgroup><col style="width:6%"><col style="width:16%"><col><col style="width:20%"><col style="width:24%"></colgroup>';
+  const table = (rows) => '<table class="grid-table slip-items">' + colgroup +
+    '<thead><tr><th>#</th><th>系所編號 <span class="en">Equip. No.</span></th><th>名稱／規格 <span class="en">Item</span></th>' +
+    '<th>財產編號 <span class="en">Inventory No.</span></th><th>配件／外觀 <span class="en">Accessories / Condition</span></th></tr></thead><tbody>' +
+    rows.map((r) => '<tr><td>' + r.no + '</td><td><strong>' + esc(r.d['系所內部編號'] || r.d.item['系所編號'] || '') + '</strong></td><td>' + esc(r.d['名稱']) +
+      (r.d.item['規格'] ? '<div class="meta">' + esc(r.d.item['規格']) + '</div>' : '') + '</td><td>' + esc(r.d.item['資產編號'] || '—') + '</td><td>' +
+      esc(r.d['備註'] || '') + '</td></tr>').join('') + '</tbody></table>';
+  const signText = [
+    l['指導教授已簽'] === SIGN_NA ? '指導教授不適用 Advisor N/A' : '指導教授' + (l['指導教授已簽'] === SIGN_YES ? '已簽 Advisor signed' : '未簽 Advisor not signed'),
+    l['主管已簽'] === SIGN_NA ? '不需主管簽核 No head approval required' : sup.zh.replace('保管單位主管：', '') + (l['主管已簽'] === SIGN_YES ? '已簽 signed' : '待補簽 pending'),
+    '申請單掃描檔 ' + scans + ' 個 Signed form files: ' + scans,
+  ].join('｜');
+  const page1 = '<div class="slip-page">' + head(1, '') +
+    '<div class="l05-top"><div class="slip-info l05-who">' +
+    '<div class="f wide"><span class="k">借用人 <span class="en">Borrower</span></span><span class="v"><strong>' + esc(l['借用人姓名']) + '</strong>（' + esc(l['學號或職號']) + '）　' +
+      esc(l['系所單位'] || '') + '</span></div>' +
+    '<div class="f wide"><span class="k">手機 <span class="en">Mobile</span></span><span class="v">' + esc(l['手機'] || '') + (l['分機'] ? ' ／ 分機 ' + esc(l['分機']) : '') + '</span></div>' +
+    '<div class="f wide"><span class="k">保管單位 <span class="en">Unit</span></span><span class="v">' + esc(unitLabel(data.units, l['保管單位']) || '') + '</span></div></div>' +
+    '<div class="l05-due"><span>應還日期 <span class="en">Due Date</span></span><strong>' + esc(l['預計歸還日']) + '</strong><span>（' + weekdayText(l['預計歸還日']) + '）</span></div></div>' +
+    '<h2 class="slip-h">借出物品 <span class="en">Items Issued</span>（共 ' + items.length + ' 件 <span class="en">' + items.length + ' items</span>）</h2>' +
+    table(first) + (!rest.length ? '' :
+      '<div class="slip-see">其餘 ' + (items.length - 8) + ' 件詳第 2' + (total > 2 ? '～' + total : '') + ' 頁<span class="en">Remaining ' + (items.length - 8) +
+      ' items on page' + (total > 2 ? 's 2–' + total : ' 2') + '</span></div>') +
+    '<p class="meta">簽核 <span class="en">Approval</span>：' + esc(signText) + '</p>' +
+    (isApprovalPending(l) ? '<div class="slip-see l05-pending">待補簽核 Approval Pending：' + esc(sup.zh) + ' 尚未簽核，請於 ' + esc(l['補簽期限']) +
+      ' 前補簽並交回系辦，逾期視同逾期未還。<span class="en">Head of unit approval is pending. Submit it by ' + esc(l['補簽期限']) +
+      ' or the loan will be treated as overdue.</span></div>' : '') +
+    '<div class="signs"><div>借用人簽收 <span class="en">Received by Borrower</span><small class="meta">已核對物品、配件與外觀 Items checked</small><span></span></div>' +
+    '<div>借出經手人簽名 <span class="en">Issued by Staff</span><span></span></div>' +
+    '<div>時間 <span class="en">Time</span>：　　月　　日　　時　　分<span></span></div></div>' +
+    '<p class="meta slip-terms">到期前請歸還；要延長請在到期前洽系辦辦理續借。遺失或損壞應立即通知系辦，並依規定賠償。' +
+    '<span class="en" style="display:block">Please return the items by the due date, or contact the office before then to request an extension. Report any loss or damage immediately; compensation follows university rules.</span></p></div>';
+  const more = rest.map((rows, i) => '<div class="slip-page">' + head(i + 2, '借出物品（續）<span class="en">Items (cont.)</span>') +
+    '<div class="meta slip-unit">借用人 <span class="en">Borrower</span>：<strong>' + esc(l['借用人姓名']) + '</strong>　應還日期 <span class="en">Due</span>：<strong>' + esc(l['預計歸還日']) +
+    '</strong>　第 ' + rows[0].no + '～' + rows[rows.length - 1].no + ' 件，共 ' + items.length + ' 件</div>' + table(rows) + '</div>').join('');
+  return '<div class="slip">' + page1 + more + '</div>';
 }
 
 async function viewLoanPrint(view, params) {
@@ -2652,8 +2760,14 @@ function renderLoanBody(view, data) {
     ((data.group || []).length > 1 ? '<tr><th>同次申請</th><td>' + data.group.map((g) => g === id ? esc(g) : '<a href="#/loans/' + encodeURIComponent(g) + '">' + esc(g) + '</a>').join('、') + '</td></tr>' : '') +
     kv('預計期間', l['預計借出日'] + ' ～ ' + l['預計歸還日']) + kv('申請時間', l['申請時間']) + kv('借出時間', l['借出時間']) + kv('結案時間', l['結案時間']) + kv('備註', l['備註']) +
     kv('作廢原因', l['狀態'] === LOAN_VOID ? l['作廢原因'] || VOID_REASON_EXPIRED : '') +
-    '</table><div class="row" style="margin-top:8px"><a class="btn" href="#/loans/' + encodeURIComponent(id) + '/print">列印借用單</a>' +
+    kv('簽核', l['指導教授已簽'] ? '指導教授 ' + l['指導教授已簽'] + '｜主管 ' + l['主管已簽'] + (l['補簽完成時間'] ? '（補簽 ' + l['補簽完成時間'] + '）' : '') : '') +
+    '</table><div class="row" style="margin-top:8px"><a class="btn" href="#/loans/' + encodeURIComponent(id) + '/print">列印申請單 L01</a>' +
+    (l['借出時間'] && l['狀態'] !== LOAN_VOID ? '<a class="btn primary" href="#/loans/' + encodeURIComponent(id) + '/l05">列印借用證明 L05</a>' : '') +
     (applying ? '<button type="button" class="danger" id="lnVoid">作廢</button>' : '') + '</div></div>' +
+    (isApprovalPending(l) ? '<div class="card"><h2>' + (isApprovalLate(l, taipeiToday()) ? '<span class="chip bad">補簽逾期</span> ' : '<span class="chip warn">待補簽核</span> ') +
+      '先借後補簽</h2><p class="meta">' + esc(supervisorTitle(findUnit(data.units, l['保管單位'])).zh) + ' 尚未簽核，期限 <strong>' + esc(l['補簽期限']) +
+      '</strong>，過了當逾期處理。補簽後請上傳簽好的申請單，再按下方按鈕。</p>' +
+      '<div class="row"><button type="button" class="primary" id="lnApprove">上傳簽好的單並完成補簽</button><input type="file" id="lnApproveFile" accept="image/*,application/pdf" hidden></div></div>' : '') +
     (l['狀態'] === LOAN_VOID ? '<div class="card"><h2>回收區</h2><p class="meta">這張單已作廢，物品已回到可借清單。' + esc(voidLeftText(l, data.keepDays)) +
       '。要恢復請按「重新申請」：沿用借用人資料，物品重新配（原本那件還能借就用原本的，否則換同款），產生新單號，這張隨即刪除。</p>' +
       '<div class="row"><button type="button" class="primary" id="lnReapply">重新申請</button>' +
@@ -2709,8 +2823,15 @@ function renderLoanBody(view, data) {
   }
 
   view.innerHTML = head + '<div class="card"><div class="row spread"><h2 style="margin:0">借出核對</h2><button type="button" class="primary" id="coScan">📷 掃 QR 核對</button></div>' +
-    '<p class="meta muted">每件：掃貼紙 QR（或勾「已核對」）、拍 ' + CHECKOUT_MIN_PHOTOS + ' 張借出照片。可換成同款的其他件，或設為不借。完成後按「借出」，再印借用單請借用人簽名。</p>' +
+    '<p class="meta muted">每件：掃貼紙 QR（或勾「已核對」）、拍 ' + CHECKOUT_MIN_PHOTOS + ' 張借出照片。可換成同款的其他件，或設為不借。勾選簽核並上傳簽好的申請單 L01 後按「借出」，接著印借用證明 L05 請借用人簽收。</p>' +
     '<ul class="list" id="coLines"></ul><input type="file" id="coFile" accept="image/*" hidden>' +
+    '<h3 class="sec">簽核（借用申請單 L01）</h3>' +
+    (l['身分'] === LOAN_IDENTITY_STAFF ? '<div class="meta">教職員借用：指導教授不適用</div>' : '<label class="radio"><input type="checkbox" id="coAdv"> 指導教授已簽</label>') +
+    (l['需主管簽核'] === '是' ? '<label class="radio"><input type="checkbox" id="coSup"> ' + esc(supervisorTitle(findUnit(data.units, l['保管單位'])).zh) + ' 已簽</label>' +
+      '<div class="meta muted">主管還沒簽也可以先借（先借後補簽）：不勾，借出後 ' + LATE_SIGN_DAYS + ' 天內補簽（依設定），過了當逾期。</div>'
+      : '<div class="meta">這張單不需主管簽核（指導教授＋經辦核定）</div>') +
+    '<div class="row" style="margin-top:6px"><button type="button" id="coScanUp">' + icon('upload', true) + ' 上傳簽好的申請單（照片或 PDF）</button>' +
+    '<span class="meta" id="coScanCount"></span><input type="file" id="coScanFile" accept="image/*,application/pdf" hidden></div>' +
     '<label for="coNote">借出備註</label><input id="coNote">' +
     '<div id="coErr" class="meta" style="color:var(--bad);margin-top:6px"></div>' +
     '<div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" class="primary" id="coGo">借出</button></div></div>' +
@@ -2798,17 +2919,37 @@ function renderLoanBody(view, data) {
       return true;
     });
   };
+  let scanCount = String(l['簽核單'] || '').split(',').filter(Boolean).length;
+  const showScans = () => { $('#coScanCount').textContent = scanCount ? '已上傳 ' + scanCount + ' 個檔案' : '還沒上傳'; };
+  showScans();
+  $('#coScanUp').onclick = () => $('#coScanFile').click();
+  $('#coScanFile').onchange = async () => {
+    const file = $('#coScanFile').files[0];
+    $('#coScanFile').value = '';
+    if (!file) return;
+    try {
+      toast('上傳中…');
+      let blob = file, mime = file.type;
+      if (mime !== 'application/pdf') { blob = await compressImage(file, 2400, 0.85); mime = 'image/jpeg'; }
+      const r = await api('loan.uploadScan', { id, base64: await blobToBase64(blob), mime, name: file.name });
+      scanCount++;
+      l['版本'] = String((+l['版本'] || 0) + 1); // 上傳會改借用單版本
+      showScans();
+      toast('已上傳 ' + r.name);
+    } catch (e) { toast(e.message, true); }
+  };
   $('#coGo').onclick = async (ev) => {
     const payloadLines = lines.map((ln) => ({ detailId: ln.d['明細編號'], itemId: ln.itemId, verified: ln.verified, photoIds: ln.photos, photoCount: ln.photos.length }));
-    const errs = checkoutErrors(lines.map((ln) => ln.d), payloadLines);
+    const signs = { advisor: !!($('#coAdv') && $('#coAdv').checked), supervisor: !!($('#coSup') && $('#coSup').checked) };
+    const errs = checkoutErrors(lines.map((ln) => ln.d), payloadLines).concat(checkoutApproval(l, signs, scanCount).errors);
     if (errs.length) { $('#coErr').innerHTML = errs.map(esc).join('<br>'); return; }
     $('#coErr').textContent = '';
     ev.target.disabled = true;
     try {
-      const r = await api('loan.checkout', { id, version: l['版本'], lines: payloadLines, note: $('#coNote').value });
-      toast('已借出，請列印借用單簽名');
+      const r = await api('loan.checkout', { id, version: l['版本'], lines: payloadLines, note: $('#coNote').value, signs });
       if (state.assets) delete state.assets.ITEM;
-      renderLoan(view, r);
+      toast(isApprovalPending(r.loan) ? '已借出（待補簽核，期限 ' + r.loan['補簽期限'] + '），請列印借用證明' : '已借出，請列印借用證明請借用人簽收');
+      location.hash = '#/loans/' + encodeURIComponent(id) + '/l05';
     } catch (e) {
       ev.target.disabled = false;
       $('#coErr').innerHTML = esc(e.message).replace(/；/g, '<br>');
