@@ -15,7 +15,15 @@ function book_(key) {
 }
 
 function sheet_(bookKey, name) {
-  const sh = book_(bookKey).getSheetByName(name);
+  const ss = book_(bookKey);
+  let sh = ss.getSheetByName(name);
+  // 之後才新增的分頁（例：固定資產紀錄）第一次用到時自動建立，不必重跑 setup()
+  if (!sh && SCHEMA[bookKey] && SCHEMA[bookKey].sheets[name]) {
+    const def = {};
+    def[name] = SCHEMA[bookKey].sheets[name];
+    ensureSheets_(ss, def, []);
+    sh = ss.getSheetByName(name);
+  }
   if (!sh) throw new AppError('NOT_CONFIGURED', '找不到分頁 ' + name + '，請重新執行 setup()');
   return sh;
 }
