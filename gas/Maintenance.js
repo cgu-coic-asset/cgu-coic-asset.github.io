@@ -288,6 +288,7 @@ function monthlyMaintenance() {
   if (!lock.tryLock(120000)) return;
   try {
     const actor = SYSTEM_MONTHLY_ACTOR_;
+    bumpDataVersion_();
     const backup = backupNow_(actor, '每月');
     let archivedLogs = [];
     try { archivedLogs = archiveLogs_(actor); } catch (e) { console.error('LOG 封存失敗：' + (e && e.message)); }

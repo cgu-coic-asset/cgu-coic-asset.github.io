@@ -98,13 +98,19 @@ function handleRequest_(req) {
     throw new AppError(actor.loggedIn ? 'FORBIDDEN' : 'UNAUTHENTICATED');
   }
 
-  if (!def.write) return { ok: true, data: def.handler(req.payload || {}, actor) };
+  if (!def.write) {
+    MEMO_ROWS_ = true;
+    if (RESPONSE_CACHE_ACTIONS.indexOf(req.action) === -1) return { ok: true, data: def.handler(req.payload || {}, actor) };
+    return { ok: true, data: cachedResponse_(req, actor, function () { return def.handler(req.payload || {}, actor); }) };
+  }
 
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) throw new AppError('LOCK_TIMEOUT');
   try {
     return { ok: true, data: def.handler(req.payload || {}, actor) };
   } finally {
+    // 寫入後（失敗也算，可能寫了一半）讓所有快取的讀取結果失效
+    bumpDataVersion_();
     lock.releaseLock();
   }
 }

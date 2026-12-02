@@ -188,6 +188,7 @@ function dailyLoanCleanup() {
   try {
     voidExpiredLoans_(SYSTEM_ACTOR_);
     purgeExpiredVoids_(SYSTEM_ACTOR_);
+    bumpDataVersion_();
   } finally {
     lock.releaseLock();
   }
@@ -556,6 +557,7 @@ function purgeLoan_(loan, actor, action, reason, source, extra) {
   String(loan['簽核單'] || '').split(',').filter(Boolean).forEach(function (fid) {
     try { DriveApp.getFileById(fid).setTrashed(true); } catch (e) { /* 檔案已不在 */ }
   });
+  clearMemo_();
   details.map(function (d) { return d._row; }).sort(function (a, b) { return b - a; }).forEach(function (row) { dsh.deleteRow(row); });
   loanSheet_().deleteRow(loan._row);
   writeLog_(actor, action, '借用單', id, { 狀態: loan['狀態'], 作廢原因: loan['作廢原因'] || '', 作廢時間: loan['結案時間'] || '' },

@@ -28,8 +28,11 @@ function targetSheet_(t) {
 
 /** 「設定」分頁的值；沒有就回傳空字串。 */
 function setting_(key) {
-  const row = findRow_(sheet_('SYSTEM', '設定'), '鍵', key);
-  return row ? row['值'] : '';
+  if (!SETTINGS_) {
+    SETTINGS_ = {};
+    readRows_(sheet_('SYSTEM', '設定')).forEach(function (r) { if (!(r['鍵'] in SETTINGS_)) SETTINGS_[r['鍵']] = r['值']; });
+  }
+  return key in SETTINGS_ ? SETTINGS_[key] : '';
 }
 
 /** 匯入前預覽用：現有資料（只給比對需要的欄位）、預設部門代號、最近的匯入批次。 */
@@ -133,6 +136,7 @@ function importCommit_(payload, actor) {
 
 /** 一次寫回整張分頁（現有列依 _row 排序，新列接在後面），避免數千次逐列寫入。 */
 function writeAllRows_(sh, existing, newRows) {
+  clearMemo_();
   const headers = headers_(sh);
   const toValues = function (obj) {
     return headers.map(function (h) { return obj[h] === undefined || obj[h] === null ? '' : String(obj[h]); });

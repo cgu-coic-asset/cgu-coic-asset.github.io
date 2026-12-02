@@ -65,13 +65,21 @@ class ApiError extends Error {
   constructor(code, message, detail) { super(message); this.code = code; this.detail = detail; }
 }
 
-async function api(action, payload) {
+/** 只讀取的動作；其他動作（寫入）送出前清掉畫面快取。 */
+const READ_ACTIONS = new Set(['version', 'whoami', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
+  'asset.list', 'asset.get', 'photo.list', 'photo.get', 'fixed.records', 'managed.overview', 'selfcheck.data', 'loan.list', 'loan.get',
+  'loan.reminders', 'loan.lookup', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
+  'system.status', 'system.alerts', 'handover.status', 'handover.preview', 'handover.download', 'import.current']);
+
+/** opts.fresh：略過後端快取（「重新整理」用）。 */
+async function api(action, payload, opts) {
   if (state.token && Date.now() / 1000 > state.tokenExp - 60) signedOut('登入已過期，請重新登入');
+  if (!READ_ACTIONS.has(action)) clearViewCache();
   let res;
   try {
     res = await fetch(state.config.apiUrl, {
       method: 'POST', // 不設 Content-Type，維持簡單請求、避免跨網域預檢
-      body: JSON.stringify({ action, idToken: state.token || undefined, payload }),
+      body: JSON.stringify({ action, idToken: state.token || undefined, payload, fresh: opts && opts.fresh ? true : undefined }),
     });
   } catch (e) {
     throw new ApiError('NETWORK', '無法連線，請確認網路後再試');
@@ -81,6 +89,52 @@ async function api(action, payload) {
   const err = r.error || {};
   if (err.code === 'UNAUTHENTICATED' && state.token) signedOut(err.message);
   throw new ApiError(err.code, err.message || ERROR_MESSAGES.INTERNAL, err.detail);
+}
+
+// ---------- 畫面快取：看過的頁面先顯示上次的資料，背景再抓新的 ----------
+
+const viewCache = new Map();
+let viewCacheGen = 0;
+const VIEW_CACHE_FRESH_MS = 15000;
+
+function clearViewCache() {
+  viewCache.clear();
+  viewCacheGen++;
+}
+
+/**
+ * 讀取並記住結果。有記住的就馬上回傳（畫面立即出現），超過 15 秒再在背景抓新的；
+ * 新資料和舊的不同、且還停在同一頁時呼叫 rerun() 重畫。沒記住的就等後端。
+ * opts.persist：存到瀏覽器（只給不含個資的公開資料），下次開網站也能先顯示。
+ */
+async function apiView(action, payload, rerun, opts) {
+  const key = action + ' ' + JSON.stringify(payload || {});
+  const persist = opts && opts.persist;
+  const seq = state.viewSeq;
+  let hit = viewCache.get(key);
+  if (!hit && persist) {
+    const saved = storeGet('swr:' + key);
+    if (saved) hit = { json: saved, at: 0 };
+  }
+  const remember = (json) => {
+    viewCache.set(key, { json, at: Date.now() });
+    if (persist) storeSet('swr:' + key, json);
+  };
+  if (hit) {
+    if (Date.now() - hit.at > VIEW_CACHE_FRESH_MS) {
+      const gen = viewCacheGen;
+      api(action, payload).then((d) => {
+        if (gen !== viewCacheGen) return; // 期間有寫入，這份可能是舊的
+        const json = JSON.stringify(d);
+        remember(json);
+        if (json !== hit.json && seq === state.viewSeq && rerun) rerun();
+      }).catch(() => { /* 背景更新失敗就維持目前畫面 */ });
+    }
+    return JSON.parse(hit.json);
+  }
+  const d = await api(action, payload);
+  remember(JSON.stringify(d));
+  return d;
 }
 
 // ---------- 登入 ----------
@@ -107,10 +161,23 @@ async function loadMe() {
   if (!state.token) { state.me = guest(); return; }
   try {
     state.me = await api('whoami');
+    storeSet(ME_KEY, JSON.stringify(state.me));
   } catch (e) {
     if (e.code !== 'UNAUTHENTICATED') toast(e.message, true);
   }
   renderWho();
+}
+
+const ME_KEY = 'asset.me';
+
+/** 上次登入時記下的帳號資料（同一個 Email 才用），讓畫面不必等後端確認就先出現。 */
+function cachedMe() {
+  try {
+    const me = JSON.parse(storeGet(ME_KEY) || 'null');
+    const part = state.token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const email = String(JSON.parse(decodeURIComponent(escape(atob(part)))).email || '').toLowerCase();
+    return me && me.loggedIn && me.email === email ? me : null;
+  } catch (e) { return null; }
 }
 
 function signedOut(message) {
@@ -118,6 +185,9 @@ function signedOut(message) {
   state.tokenExp = 0;
   state.me = guest();
   storeDel(TOKEN_KEY);
+  storeDel(ME_KEY);
+  clearViewCache();
+  state.assets = {};
   if (message) toast(message, true);
   renderWho();
 }
@@ -365,7 +435,7 @@ function viewMore(view) {
 /** 首頁提醒：申請中太久、逾期未還。 */
 async function loadReminders() {
   let r;
-  try { r = await api('loan.reminders'); } catch (e) { return; }
+  try { r = await apiView('loan.reminders', {}, loadReminders); } catch (e) { return; }
   const k = $('#kpis');
   if (k && r.counts) {
     const c = r.counts;
@@ -373,6 +443,7 @@ async function loadReminders() {
     k.innerHTML = card(c.applied, '申請待借出', '#/loans', 'warn') + card(c.overdue, '逾期未還', '#/loans', 'bad') + card(c.openCases, '異常處理中', '#/cases', 'bad');
   } else if (k) k.remove(); // 舊版後端沒有統計
   const box = $('#reminders');
+  if (box && !r.stale.length && !r.overdue.length) box.innerHTML = '';
   if (!box || (!r.stale.length && !r.overdue.length)) return;
   const item = (x, text) => '<li><a href="#/loans/' + encodeURIComponent(x.id) + '"><strong>' + esc(x.id) + ' ' + esc(x.name) + '</strong></a>' +
     '<div class="meta">' + text + '｜' + esc(x.phone) + '</div></li>';
@@ -388,7 +459,7 @@ async function viewPublicList(view, params, note) {
   view.innerHTML = '<h1>' + t('可借設備') + '</h1><p class="muted">' + t('載入中…') + '</p>';
   let data;
   try {
-    data = await api('public.list');
+    data = await apiView('public.list', {}, () => viewPublicList(view, params, note), { persist: true });
   } catch (e) {
     view.innerHTML = '<h1>' + t('可借設備') + '</h1><div class="card"><p>' + esc(tMsg(e.message)) + '</p></div>';
     return;
@@ -685,7 +756,7 @@ async function viewMine(view) {
   view.innerHTML = '<h1>我名下的財產</h1><p class="muted">載入中…</p>';
   let data;
   try {
-    data = await api('my.assets');
+    data = await apiView('my.assets', {}, () => viewMine(view));
   } catch (e) {
     view.innerHTML = '<h1>我名下的財產</h1><div class="card"><p>' + esc(e.message) + '</p></div>';
     return;
@@ -1370,7 +1441,7 @@ const LIST_PAGE = 100;
 async function loadAssets(type, force) {
   state.assets = state.assets || {};
   if (!force && state.assets[type]) return state.assets[type];
-  const data = await api('asset.list', { type });
+  const data = await api('asset.list', { type }, { fresh: !!force });
   state.assets[type] = data;
   rememberUnits(data);
   return data;
@@ -1667,7 +1738,7 @@ async function viewInventory(view) {
   view.innerHTML = '<h1>盤點</h1><p class="muted">載入中…</p>';
   let data;
   try {
-    data = await api('inventory.batches');
+    data = await apiView('inventory.batches', {}, () => viewInventory(view));
   } catch (e) {
     view.innerHTML = '<h1>盤點</h1><div class="card"><p>' + esc(e.message) + '</p></div>';
     return;
@@ -1910,7 +1981,7 @@ async function viewCases(view) {
   view.innerHTML = '<h1>異常案件</h1><p class="muted">載入中…</p>';
   let data;
   try {
-    data = await api('case.list');
+    data = await apiView('case.list', {}, () => viewCases(view));
   } catch (e) {
     view.innerHTML = '<h1>異常案件</h1><div class="card"><p>' + esc(e.message) + '</p></div>';
     return;
@@ -2057,7 +2128,7 @@ const taipeiToday = () => new Date(Date.now() + 8 * 3600000).toISOString().slice
 async function viewLoans(view) {
   view.innerHTML = '<h1>借用</h1><p class="muted">載入中…</p>';
   let data;
-  try { data = await api('loan.list'); } catch (e) { view.innerHTML = '<h1>借用</h1><div class="card"><p>' + esc(e.message) + '</p></div>'; return; }
+  try { data = await apiView('loan.list', {}, () => viewLoans(view)); } catch (e) { view.innerHTML = '<h1>借用</h1><div class="card"><p>' + esc(e.message) + '</p></div>'; return; }
   const saved = Number(storeGet('asset.loanTab') || 0);
   const tab = LOAN_TABS[saved] ? saved : 0;
   view.innerHTML = '<h1>借用</h1><div class="tabs">' + LOAN_TABS.map((t, i) => '<button type="button" data-t="' + i + '" class="' + (i === tab ? 'on' : '') + '">' +
@@ -2106,7 +2177,7 @@ async function viewLoan(view, params) {
   const id = params[0];
   view.innerHTML = '<h1>借用單 ' + esc(id) + '</h1><p class="muted">載入中…</p>';
   let data;
-  try { data = await api('loan.get', { id }); } catch (e) {
+  try { data = await apiView('loan.get', { id }, () => viewLoan(view, params)); } catch (e) {
     view.innerHTML = '<h1>借用單</h1><div class="card"><p>' + esc(e.message) + '</p></div><a class="btn" href="#/loans">回借用</a>';
     return;
   }
@@ -2396,7 +2467,7 @@ function bindReturn(view, data, outs) {
 async function viewManaged(view) {
   view.innerHTML = '<h1>我經管的</h1><p class="muted">載入中…</p>';
   let data;
-  try { data = await api('managed.overview'); } catch (e) { view.innerHTML = '<h1>我經管的</h1><div class="card"><p>' + esc(e.message) + '</p></div>'; return; }
+  try { data = await apiView('managed.overview', {}, () => viewManaged(view)); } catch (e) { view.innerHTML = '<h1>我經管的</h1><div class="card"><p>' + esc(e.message) + '</p></div>'; return; }
   const onlyIssues = storeGet('asset.managedIssues') === '1';
   const items = data.items.slice().sort((a, b) => compareItemCodes(a['系所編號'], b['系所編號']));
   const out = items.filter((r) => r.loan);
@@ -2441,7 +2512,7 @@ async function viewFixedRecords(view, params) {
   const key = params[0];
   view.innerHTML = '<h1>借用與送修紀錄</h1><p class="muted">載入中…</p>';
   let data;
-  try { data = await api('fixed.records', { key }); } catch (e) {
+  try { data = await apiView('fixed.records', { key }, () => viewFixedRecords(view, params)); } catch (e) {
     view.innerHTML = '<h1>借用與送修紀錄</h1><div class="card"><p>' + esc(e.message) + '</p></div><a class="btn" href="#/">回首頁</a>';
     return;
   }
@@ -2992,6 +3063,16 @@ function more(n) {
   window.addEventListener('hashchange', () => { state.navCount++; render(); });
   $('#back').onclick = goBack;
   $('#langBtn').onclick = () => { setLang(isEn() ? 'zh' : 'en'); renderWho(); render(); };
+  const known = state.token ? cachedMe() : null;
+  if (known) {
+    // 先用上次的帳號資料畫面，背景確認；角色變了才重畫
+    state.me = known;
+    renderWho();
+    render();
+    const before = JSON.stringify(known);
+    loadMe().then(() => { if (JSON.stringify(state.me) !== before) render(); });
+    return;
+  }
   if (state.token) await loadMe();
   render();
 })();

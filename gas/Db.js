@@ -2,7 +2,29 @@
  * 試算表讀寫工具。所有值一律以純文字存放（資產編號開頭的 0 不會被吃掉）。
  */
 
+// ---------- 同一次執行內的記憶（每次請求重新開始）----------
+// 打開試算表一次約 0.5～1 秒：同一次請求共用。readRows_ 只在唯讀請求記住（MEMO_ROWS_ 由 handleRequest_ 打開），
+// 任何寫入都清掉，避免讀到舊資料。
+var BOOKS_ = {};
+var SHEETS_ = {};
+var HEADERS_OK_ = {};
+var MEMO_ROWS_ = false;
+var ROWS_ = new Map();
+var SETTINGS_ = null;
+
+function clearMemo_() {
+  ROWS_ = new Map();
+  SETTINGS_ = null;
+}
+
 function book_(key) {
+  if (BOOKS_[key]) return BOOKS_[key];
+  const ss = openBook_(key);
+  BOOKS_[key] = ss;
+  return ss;
+}
+
+function openBook_(key) {
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('SHEET_' + key);
   if (id) return SpreadsheetApp.openById(id);
@@ -15,6 +37,8 @@ function book_(key) {
 }
 
 function sheet_(bookKey, name) {
+  const memoKey = bookKey + '/' + name;
+  if (SHEETS_[memoKey]) return SHEETS_[memoKey];
   const ss = book_(bookKey);
   let sh = ss.getSheetByName(name);
   // 之後才新增的分頁（例：固定資產紀錄）第一次用到時自動建立，不必重跑 setup()
@@ -25,6 +49,7 @@ function sheet_(bookKey, name) {
     sh = ss.getSheetByName(name);
   }
   if (!sh) throw new AppError('NOT_CONFIGURED', '找不到分頁 ' + name + '，請重新執行 setup()');
+  SHEETS_[memoKey] = sh;
   return sh;
 }
 
@@ -36,13 +61,28 @@ function headers_(sh) {
 function schemaSheet_(bookKey, name) {
   const sh = sheet_(bookKey, name);
   const want = SCHEMA[bookKey].sheets[name];
-  const have = headers_(sh);
-  if (want.some(function (h) { return have.indexOf(h) === -1; })) ensureHeaders_(sh, want, []);
+  // 欄位檢查要多讀一次標題列：同一次執行只查一次，查過沒問題的記在快取 6 小時（Schema 改了鍵就會變）
+  const cacheKey = 'hdr:' + md5Hex_(bookKey + '/' + name + '/' + want.join('|'));
+  if (HEADERS_OK_[cacheKey]) return sh;
+  const cache = CacheService.getScriptCache();
+  if (!cache.get(cacheKey)) {
+    const have = headers_(sh);
+    if (want.some(function (h) { return have.indexOf(h) === -1; })) ensureHeaders_(sh, want, []);
+    cache.put(cacheKey, '1', 21600);
+  }
+  HEADERS_OK_[cacheKey] = true;
   return sh;
 }
 
 /** 讀整張分頁為物件陣列（以標題列為鍵）；每筆附 _row（試算表列號）。 */
 function readRows_(sh) {
+  if (MEMO_ROWS_ && ROWS_.has(sh)) return ROWS_.get(sh).map(function (r) { return Object.assign({}, r); });
+  const rows = readRowsRaw_(sh);
+  if (MEMO_ROWS_) ROWS_.set(sh, rows.map(function (r) { return Object.assign({}, r); }));
+  return rows;
+}
+
+function readRowsRaw_(sh) {
   const values = sh.getDataRange().getValues();
   if (values.length < 2) return [];
   const headers = values[0].map(String);
@@ -66,6 +106,7 @@ function findRow_(sh, field, value, normalize) {
 
 /** 依標題列把物件寫回指定列。 */
 function writeRow_(sh, rowNumber, obj) {
+  clearMemo_();
   const headers = headers_(sh);
   sh.getRange(rowNumber, 1, 1, headers.length)
     .setNumberFormat('@')
