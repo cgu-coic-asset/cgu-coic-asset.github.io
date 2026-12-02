@@ -49,6 +49,9 @@ function actions_() {
     // 作廢（申請中 → 回收區）、從回收區重新申請、Super 立即永久刪除
     'loan.void': { perm: 'loan.manage', write: true, handler: loanVoid_ },
     'loan.approve': { perm: 'loan.manage', write: true, handler: loanApprove_ },
+    // 到期提醒信：Super 預覽與手動寄出（平常由每日排程寄）
+    'loan.reminderPreview': { perm: 'system.manage', handler: loanReminderPreview_ },
+    'loan.reminderSend': { perm: 'system.manage', write: true, handler: loanReminderSend_ },
     'loan.reapply': { perm: 'loan.manage', write: true, handler: loanReapply_ },
     'loan.purge': { perm: 'loan.purge', write: true, handler: loanPurge_ },
     // 臨時借用（建檔期間）：管理者代填，不改資產狀態；開關只有 Super

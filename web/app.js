@@ -2594,7 +2594,8 @@ async function viewLoans(view) {
   const tab = LOAN_TABS[saved] ? saved : 0;
   view.innerHTML = '<h1>借用</h1><div class="tabs">' + LOAN_TABS.map((t, i) => '<button type="button" data-t="' + i + '" class="' + (i === tab ? 'on' : '') + '">' +
     t[0] + ' ' + data.loans.filter((l) => t[1].indexOf(l['狀態']) !== -1).length + '</button>').join('') + '</div>' +
-    '<div class="card"><div class="row"><input id="loQ" class="grow1" type="search" placeholder="單號、借用人、學號、系所編號…"><a class="btn" href="#/public">可借設備</a></div></div><div id="loList"></div>';
+    '<div class="card"><div class="row"><input id="loQ" class="grow1" type="search" placeholder="單號、借用人、學號、系所編號…"><a class="btn" href="#/public">可借設備</a>' +
+    (can(state.me.role, 'system.manage') ? '<button type="button" id="loMail">提醒信</button>' : '') + '</div></div><div id="loList"></div>';
   view.querySelectorAll('[data-t]').forEach((b) => { b.onclick = () => { storeSet('asset.loanTab', b.dataset.t); viewLoans(view); }; });
   const draw = () => {
     const words = $('#loQ').value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -2612,10 +2613,37 @@ async function viewLoans(view) {
   };
   $('#loQ').oninput = draw;
   draw();
+  if ($('#loMail')) $('#loMail').onclick = showReminderPreview;
   if (LOAN_TABS[tab][1][0] === LOAN_VOID) {
     $('#loList').insertAdjacentHTML('beforebegin', '<p class="meta muted">作廢的單（手動作廢、申請中超過期限自動作廢）放在這裡，' + data.keepDays +
       ' 天後永久刪除；期間可以打開單子「重新申請」，不用重填借用人資料。</p>');
   }
+}
+
+/** Super：預覽今天的提醒信、手動寄出（平常每天 3 點排程自動寄）。 */
+async function showReminderPreview() {
+  const dlg = $('#dialog');
+  const form = $('#dialogForm');
+  form.innerHTML = '<h2>今天的提醒信</h2><p class="muted">產生中…</p>';
+  dlg.showModal();
+  let p;
+  try { p = await api('loan.reminderPreview', {}); } catch (e) { form.innerHTML = '<h2>提醒信</h2><p>' + esc(e.message) + '</p><div class="row" style="justify-content:flex-end"><button value="cancel">關閉</button></div>'; return; }
+  const mailBox = (to, subject, body) => '<details class="mailbox"><summary><strong>' + esc(subject) + '</strong><div class="meta">寄給 ' + esc(to) + '</div></summary><pre>' + esc(body) + '</pre></details>';
+  const total = p.borrower.length + (p.digest ? 1 : 0);
+  form.innerHTML = '<h2>今天的提醒信（' + esc(p.today) + '）</h2>' +
+    '<p class="meta">每天 3 點自動寄出。借用人的到期提醒、補簽提醒，同一個日期只寄一次；管理者彙整每天有事項就寄。今日剩餘寄信額度 ' + p.quota + '。</p>' +
+    '<h3 class="sec">給借用人（' + p.borrower.length + '）</h3>' + (p.borrower.map((b) => mailBox(b.to, b.subject, b.body)).join('') || '<p class="muted">沒有</p>') +
+    '<h3 class="sec">管理者每日彙整</h3>' + (p.digest ? mailBox(p.digest.to.join('、'), p.digest.subject, p.digest.body) : '<p class="muted">今天沒有逾期、待補簽或即將到期的單</p>') +
+    '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>關閉</button>' +
+    (total ? '<button type="button" class="primary" id="rmSend">立即寄出 ' + total + ' 封</button>' : '') + '</div>';
+  if ($('#rmSend')) $('#rmSend').onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await api('loan.reminderSend', {});
+      dlg.close();
+      toast('已寄出 ' + r.sent + ' 封' + (r.skipped ? '，' + r.skipped + ' 封未寄出' : ''), !!r.skipped);
+    } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+  };
 }
 
 function voidLeftText(l, keepDays) {

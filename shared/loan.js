@@ -459,10 +459,103 @@ function addDays(dateText, days) {
   return new Date(Date.parse(dateText + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
 }
 
+// ----- 到期提醒信（M2-14）-----
+
+/** 到期前幾天寄給借用人（設定「到期提醒天數」）。 */
+var DUE_REMIND_DAYS = 3;
+/** 補簽期限前幾天寄給借用人。 */
+var SIGN_REMIND_DAYS = 2;
+
+function dueRemindDays(settingText) {
+  const n = parseInt(settingText, 10);
+  return n >= 0 && String(settingText).trim() !== '' ? n : DUE_REMIND_DAYS;
+}
+
+/** 要寄到期提醒的借用單：借出中、還有 0～days 天到期、這個到期日還沒寄過（欄位「到期提醒」記寄過的到期日）。 */
+function dueReminderTargets(loans, today, days) {
+  return (loans || []).filter(function (l) {
+    if (l['狀態'] !== LOAN_OUT || !normalizeDate(l['預計歸還日'])) return false;
+    const left = daysBetween(today, l['預計歸還日']);
+    return left >= 0 && left <= days && l['到期提醒'] !== l['預計歸還日'];
+  });
+}
+
+/** 要寄補簽提醒的借用單：待補簽核、期限前 SIGN_REMIND_DAYS 天內（含已過期）、這個期限還沒寄過。 */
+function signReminderTargets(loans, today) {
+  return (loans || []).filter(function (l) {
+    if (!isApprovalPending(l) || !normalizeDate(l['補簽期限'])) return false;
+    return daysBetween(today, l['補簽期限']) <= SIGN_REMIND_DAYS && l['補簽提醒'] !== l['補簽期限'];
+  });
+}
+
+function itemLines_(details) {
+  return (details || []).map(function (d) { return '・' + (d['系所內部編號'] || d['資產鍵']) + ' ' + d['名稱']; });
+}
+
+/** 給借用人的到期提醒（中英並陳）。 */
+function borrowerDueMail(loan, details, today, siteUrl) {
+  const left = daysBetween(today, loan['預計歸還日']);
+  const when = left === 0 ? '今天 today' : left + ' 天後 in ' + left + ' day' + (left > 1 ? 's' : '');
+  const lines = [
+    loan['借用人姓名'] + ' 您好：', '',
+    '您借用的設備將於 ' + loan['預計歸還日'] + '（' + when + '）到期，請在到期前歸還系辦；要延長請在到期前洽系辦辦理續借。',
+    'The equipment you borrowed is due on ' + loan['預計歸還日'] + '. Please return it to the department office by then, or contact the office before the due date to request an extension.', '',
+    '借用單號 Loan No.：' + loan['借用單號'],
+    '物品 Items（' + details.length + '）：',
+  ].concat(itemLines_(details)).concat(['', '本信由資產管理系統自動寄出，請勿直接回覆。This is an automated message.']);
+  if (siteUrl) lines.push(siteUrl);
+  return { subject: '[借用到期提醒 Due Reminder] ' + loan['借用單號'] + ' ' + loan['預計歸還日'], body: lines.join('\n') };
+}
+
+/** 給借用人的補簽提醒（中英並陳）。supTitle：「保管單位主管：系主任」。 */
+function borrowerSignMail(loan, supTitle, today) {
+  const late = loan['補簽期限'] < today;
+  const lines = [
+    loan['借用人姓名'] + ' 您好：', '',
+    '借用單 ' + loan['借用單號'] + ' 是先借後補簽，' + supTitle + ' 尚未簽核。請於 ' + loan['補簽期限'] + ' 前補簽並交回系辦' +
+      (late ? '；已超過期限，目前視同逾期未還。' : '，逾期視同逾期未還。'),
+    'Loan ' + loan['借用單號'] + ' still needs the approval of the head of unit. Please submit the signed form to the office by ' + loan['補簽期限'] +
+      (late ? '. The deadline has passed and the loan is now treated as overdue.' : ', otherwise the loan will be treated as overdue.'), '',
+    '本信由資產管理系統自動寄出，請勿直接回覆。This is an automated message.',
+  ];
+  return { subject: '[補簽提醒 Approval Reminder] ' + loan['借用單號'] + ' ' + loan['補簽期限'], body: lines.join('\n') };
+}
+
+/**
+ * 給管理者的每日彙整。sections：{ overdue, late, pending, dueSoon, tempOverdue }，前四項是借用單（附 details），
+ * tempOverdue 是臨時借用單。全部空的回傳 null（不寄）。
+ */
+function managerDigestMail(sections, today, siteUrl) {
+  const s = sections || {};
+  const out = [];
+  const loanLine = function (l, extra) {
+    return '・' + l['借用單號'] + ' ' + l['借用人姓名'] + '（' + (l['手機'] || '') + '）' + extra + '｜' +
+      (l.details || []).map(function (d) { return d['系所內部編號'] || d['資產鍵']; }).join('、');
+  };
+  const add = function (title, list, fn) {
+    if (!list || !list.length) return;
+    out.push(title + '（' + list.length + '）');
+    list.forEach(function (x) { out.push(fn(x)); });
+    out.push('');
+  };
+  add('逾期未還', s.overdue, function (l) { return loanLine(l, ' 應還 ' + l['預計歸還日'] + '，逾期 ' + daysBetween(l['預計歸還日'], today) + ' 天'); });
+  add('補簽逾期（當逾期處理）', s.late, function (l) { return loanLine(l, ' 補簽期限 ' + l['補簽期限']); });
+  add('待補簽核', s.pending, function (l) { return loanLine(l, ' 補簽期限 ' + l['補簽期限']); });
+  add('即將到期', s.dueSoon, function (l) { return loanLine(l, ' 應還 ' + l['預計歸還日']); });
+  add('臨時借用逾期', s.tempOverdue, function (t) { return '・' + t['單號'] + ' ' + t['借用人姓名'] + ' 應還 ' + t['預計歸還日']; });
+  if (!out.length) return null;
+  const n = ['overdue', 'late', 'pending', 'dueSoon', 'tempOverdue'].reduce(function (a, k) { return a + ((s[k] || []).length); }, 0);
+  const body = [today + ' 借用狀況彙整：', ''].concat(out);
+  if (siteUrl) body.push('系統：' + siteUrl);
+  const bad = (s.overdue || []).length + (s.late || []).length + (s.tempOverdue || []).length;
+  return { subject: '[借用每日彙整] ' + today + (bad ? ' 逾期 ' + bad + ' 張' : '') + '，共 ' + n + ' 項', body: body.join('\n') };
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
     isLoanOverdue, loanReminders,
     SLIP_INLINE_MAX, SLIP_ROWS_PER_PAGE, loanItemSummary, loanSlipPages,
+    DUE_REMIND_DAYS, SIGN_REMIND_DAYS, dueRemindDays, dueReminderTargets, signReminderTargets, borrowerDueMail, borrowerSignMail, managerDigestMail,
     SIGN_YES, SIGN_NO, SIGN_NA, LATE_SIGN_DAYS, lateSignDays, checkoutApproval, isApprovalPending, isApprovalLate, addDays,
     VOID_REASONS, VOID_REASON_EXPIRED, VOID_KEEP_DAYS, voidKeepDays, voidReasonError, voidDaysLeft, isVoidPurgeDue, reapplyDates, reallocateItems,
     RETURN_MIN_PHOTOS, RETURN_CONDITIONS, RETURN_CASE_TYPES, returnErrors, statusAfterReturn,

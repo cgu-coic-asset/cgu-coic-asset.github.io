@@ -188,6 +188,7 @@ function dailyLoanCleanup() {
   try {
     voidExpiredLoans_(SYSTEM_ACTOR_);
     purgeExpiredVoids_(SYSTEM_ACTOR_);
+    try { sendLoanReminders_(SYSTEM_ACTOR_); } catch (e) { console.error('提醒信排程失敗：' + (e && e.message)); }
     bumpDataVersion_();
   } finally {
     lock.releaseLock();

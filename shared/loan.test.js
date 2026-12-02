@@ -201,3 +201,25 @@ test('先借後補簽過期限算逾期、首頁列待補簽核', () => {
   assert.strictEqual(L.isApprovalPending(Object.assign({}, l, { '主管已簽': '是' })), false);
   assert.strictEqual(L.addDays('2026-12-30', 7), '2027-01-06');
 });
+
+test('到期提醒：3 天內、同一到期日只寄一次', () => {
+  const mk = (due, sent) => ({ '借用單號': 'L' + due, '狀態': '借出中', '預計歸還日': due, '到期提醒': sent || '' });
+  const loans = [mk('2026-12-05'), mk('2026-12-06'), mk('2026-12-02'), mk('2026-12-01'), mk('2026-12-04', '2026-12-04'), mk('2026-12-04', '2026-11-30')];
+  assert.deepStrictEqual(L.dueReminderTargets(loans, '2026-12-02', 3).map((l) => l['預計歸還日']), ['2026-12-05', '2026-12-02', '2026-12-04']);
+  assert.strictEqual(L.dueRemindDays(''), 3);
+  assert.strictEqual(L.dueRemindDays('0'), 0);
+});
+
+test('補簽提醒與每日彙整', () => {
+  const p = { '借用單號': 'L9', '狀態': '借出中', '主管已簽': '否', '補簽期限': '2026-12-04', '借用人姓名': '王', '手機': '09', details: [{ '系所內部編號': 'CB-001', '名稱': 'x' }] };
+  assert.strictEqual(L.signReminderTargets([p], '2026-12-01').length, 0);
+  assert.strictEqual(L.signReminderTargets([p], '2026-12-02').length, 1);
+  assert.strictEqual(L.signReminderTargets([Object.assign({}, p, { '補簽提醒': '2026-12-04' })], '2026-12-02').length, 0);
+  assert.ok(/逾期/.test(L.borrowerSignMail(p, '主管', '2026-12-05').body));
+  assert.strictEqual(L.managerDigestMail({}, '2026-12-02'), null);
+  const m = L.managerDigestMail({ overdue: [Object.assign({}, p, { '預計歸還日': '2026-11-30' })], pending: [p], tempOverdue: [{ '單號': 'T1', '借用人姓名': '李', '預計歸還日': '2026-12-01' }] }, '2026-12-02', 'https://x/');
+  assert.ok(/逾期 2 張/.test(m.subject) && /共 3 項/.test(m.subject));
+  assert.ok(/逾期 2 天/.test(m.body) && /CB-001/.test(m.body) && /T1/.test(m.body));
+  const d = L.borrowerDueMail({ '借用單號': 'L1', '借用人姓名': '王', '預計歸還日': '2026-12-05' }, [{ '系所內部編號': 'CB-001', '名稱': 'x' }], '2026-12-02');
+  assert.ok(/3 天後/.test(d.body) && /in 3 days/.test(d.body));
+});
