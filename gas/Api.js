@@ -8,7 +8,9 @@ function actions_() {
     'version': { handler: function () { return { version: APP_VERSION }; } },
     'whoami': {
       handler: function (payload, actor) {
-        return { email: actor.email, name: actor.name, role: actor.role, loggedIn: actor.loggedIn, codes: actor.codes };
+        const me = { email: actor.email, name: actor.name, role: actor.role, loggedIn: actor.loggedIn, codes: actor.codes };
+        if (can(actor.role, 'loan.manage')) me.temp = tempEnabled(setting_(TEMP_SETTING));
+        return me;
       },
     },
     // 帳號：Super 管全部，Admin 只能管 User（細部檢查在 Admin.js）
@@ -46,6 +48,14 @@ function actions_() {
     'loan.void': { perm: 'loan.manage', write: true, handler: loanVoid_ },
     'loan.reapply': { perm: 'loan.manage', write: true, handler: loanReapply_ },
     'loan.purge': { perm: 'loan.purge', write: true, handler: loanPurge_ },
+    // 臨時借用（建檔期間）：管理者代填，不改資產狀態；開關只有 Super
+    'temp.list': { perm: 'loan.manage', handler: tempList_ },
+    'temp.get': { perm: 'loan.manage', handler: tempGet_ },
+    'temp.save': { perm: 'loan.manage', write: true, handler: tempSave_ },
+    'temp.void': { perm: 'loan.manage', write: true, handler: tempVoid_ },
+    'temp.attach': { perm: 'loan.manage', write: true, handler: tempAttach_ },
+    'temp.file': { perm: 'loan.manage', handler: tempFile_ },
+    'temp.setEnabled': { perm: 'system.manage', write: true, handler: tempSetEnabled_ },
     'managed.overview': { perm: 'asset.view', handler: managedOverview_ },
     'selfcheck.data': { perm: 'asset.view', handler: selfCheckData_ },
     'log.query': { perm: 'log.view', handler: logQuery_ },

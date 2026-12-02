@@ -105,4 +105,6 @@ test('QR 文字解析：借用單', () => {
   assert.deepStrictEqual(parseQrText('https://cgu-coic-asset.github.io/?LL20261116-01'), { type: 'LOAN', key: 'L20261116-01' });
   assert.deepStrictEqual(parseQrText('l20261116-03'), { type: 'LOAN', key: 'L20261116-03' });
   assert.deepStrictEqual(parseQrText('LAB-001'), { type: 'ITEM', key: 'LAB-001' });
+  assert.deepStrictEqual(parseQrText('https://cgu-coic-asset.github.io/?LT20261202-01'), { type: 'TEMP', key: 'T20261202-01' });
+  assert.deepStrictEqual(parseQrText('t20261202-02'), { type: 'TEMP', key: 'T20261202-02' });
 });

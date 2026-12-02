@@ -71,9 +71,10 @@ function representativePhoto(photoRows) {
 function parseQrText(text) {
   const t = String(text || '').trim();
   if (!t) return null;
-  const loanUrl = t.match(/\?L(L\d{8}-\d+(?:-R\d+)?)/i);
-  if (loanUrl) return { type: 'LOAN', key: loanUrl[1].toUpperCase() };
-  if (/^L\d{8}-\d+(-R\d+)?$/i.test(t)) return { type: 'LOAN', key: t.toUpperCase() };
+  // 借用單 L…、臨時借用單 T…（QR 網址一律 ?L<單號>）
+  const loanUrl = t.match(/\?L([LT]\d{8}-\d+(?:-R\d+)?)/i);
+  const loanId = loanUrl ? loanUrl[1] : (/^[LT]\d{8}-\d+(-R\d+)?$/i.test(t) ? t : '');
+  if (loanId) return { type: /^T/i.test(loanId) ? 'TEMP' : 'LOAN', key: loanId.toUpperCase() };
   const url = t.match(/\?([FCI])([^?#&\s]+)/i);
   if (url) {
     let key = url[2];

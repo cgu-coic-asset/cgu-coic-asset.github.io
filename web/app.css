@@ -384,3 +384,14 @@ button.small { min-height: 34px; padding: 4px 12px; font-size: .85rem; }
 .topbar .lang[hidden] { display: none; }
 .topbar .lang:not([hidden]) + .who { margin-left: 0; }
 .slip .en { font-size: .78em; color: var(--muted); font-weight: 400; }
+
+/* 臨時借用 */
+.tform { display: grid; grid-template-columns: 1fr; gap: 6px 12px; }
+@media (min-width: 560px) { .tform { grid-template-columns: 1fr 1fr; } }
+.tform label { margin: 0; }
+.tform label.wide { grid-column: 1 / -1; }
+.titem { padding: 10px 0; }
+.tpick { margin: 8px 0; }
+.tpick #tFound li { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+details.card > summary { cursor: pointer; }
+.titem .tform { grid-template-columns: 1fr 1fr; }

@@ -9,6 +9,7 @@ var RESPONSE_CACHE_ACTIONS = [
   'public.list', 'public.get', 'my.assets', 'admin.list', 'unit.list',
   'asset.list', 'asset.get', 'photo.list', 'fixed.records', 'managed.overview', 'selfcheck.data',
   'loan.list', 'loan.get', 'loan.reminders', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active',
+  'temp.list', 'temp.get',
 ];
 var RESPONSE_CACHE_TTL = 600;
 var RESPONSE_CACHE_CHUNK = 90000;
