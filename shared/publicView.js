@@ -64,12 +64,16 @@ function representativePhoto(photoRows) {
 /**
  * 掃到或輸入的文字轉成 { type, key }：
  * - 貼紙網址 https://…/?F0343360037、?C000123、?II000012（任何主機都接受，只看 ? 後面）
+ * - 借用單網址 https://…/?LL20261116-01 → { type: 'LOAN', key }；直接輸入借用單號（L＋8 位日期－序號）也算
  * - 直接輸入：6 位數字＝保管品 QR碼；I＋6 位數字＝物品ID；前綴-數字（CB-001）＝系所編號；10 位數字＝資產編號
  * 看不懂回傳 null。
  */
 function parseQrText(text) {
   const t = String(text || '').trim();
   if (!t) return null;
+  const loanUrl = t.match(/\?L(L\d{8}-\d+(?:-R\d+)?)/i);
+  if (loanUrl) return { type: 'LOAN', key: loanUrl[1].toUpperCase() };
+  if (/^L\d{8}-\d+(-R\d+)?$/i.test(t)) return { type: 'LOAN', key: t.toUpperCase() };
   const url = t.match(/\?([FCI])([^?#&\s]+)/i);
   if (url) {
     let key = url[2];

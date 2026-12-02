@@ -164,6 +164,12 @@ function renderWho() {
 
 /** QR 網址（?F…／?C…）轉成內部路由。 */
 function routeFromQr() {
+  const loan = parseQrText(location.search);
+  if (loan && loan.type === 'LOAN') {
+    state.lookupId = loan.key;
+    history.replaceState(null, '', location.pathname + '#/loans/' + encodeURIComponent(loan.key));
+    return;
+  }
   const m = location.search.match(/^\?([FCI])(.+)$/);
   if (!m) return;
   history.replaceState(null, '', location.pathname + '#/asset/' + m[1] + '/' + encodeURIComponent(decodeURIComponent(m[2])));
@@ -207,7 +213,10 @@ function render() {
     if (!m) continue;
     if (r.perm && !can(state.me.role, r.perm)) {
       view.innerHTML = '<div class="card center"><h2>需要權限</h2><p class="muted">' +
-        (state.me.loggedIn ? '您沒有權限使用這個頁面。' : '請先登入。') + '</p><a class="btn" href="#/">回首頁</a></div>';
+        (state.me.loggedIn ? '您沒有權限使用這個頁面。' : '請先登入。') + '</p>' +
+        // 借用人掃到自己借用單上的 QR：改用單號＋手機查詢
+        (/^#\/loans\/[^/]+$/.test(hash) ? '<p class="meta">' + t('借用人請用單號與手機查詢。') + '</p><a class="btn primary" href="#/loan">' + t('查詢借用單') + '</a> ' : '') +
+        '<a class="btn" href="#/">回首頁</a></div>';
       return;
     }
     r.view(view, m.slice(1).map(decodeURIComponent));
@@ -525,6 +534,7 @@ function viewLoanLookup(view) {
     '<label for="lkPhone">' + t('申請時填的手機') + '</label><input id="lkPhone" type="tel">' +
     '<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="primary" type="submit">' + t('查詢') + '</button></div></form>' +
     '<a class="btn" href="#/public">' + t('回可借設備') + '</a>';
+  if (state.lookupId) $('#lkId').value = state.lookupId;
   $('#lkForm').onsubmit = async (ev) => {
     ev.preventDefault();
     try {
@@ -535,7 +545,10 @@ function viewLoanLookup(view) {
   };
 }
 
-/** 借用單（可列印）：表頭、借用人、物品、簽名欄。同一次申請拆成多張時每張一頁。 */
+/**
+ * 借用單（可列印，A4 直式）。第 1 頁固定一頁：表頭與單號 QR、借用人資料、物品（6 件以內直接列；多的只印概要）、規定、簽名；
+ * 物品超過 6 件時細項從第 2 頁起，每頁 15 件。同一次申請拆成多張時每張各自分頁。
+ */
 function renderLoanSlip(view, data, fresh, backHref, backText) {
   const loans = data.loans || [data.loan];
   const ids = loans.map((l) => l['借用單號']);
@@ -545,41 +558,116 @@ function renderLoanSlip(view, data, fresh, backHref, backText) {
     loans.map((l) => slipHtml(l, data)).join('') +
     '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">' + t('列印借用單') + '</button><a class="btn" href="' +
     esc(backHref || '#/public') + '">' + esc(backText || t('回可借設備')) + '</a></div>';
+  view.querySelectorAll('.slip-page').forEach((p, i) => { if (i) p.classList.add('pb'); });
   $('#slipPrint').onclick = () => window.print();
+  drawSlipQrs(view);
+}
+
+/** 借用單 QR：網址 <qrBase>?L<借用單號>，管理者掃了直接叫出這張單。 */
+function loanQrUrl(id) {
+  return String(state.config.qrBase || (location.origin + '/')).replace(/\/?$/, '/') + '?L' + id;
+}
+
+async function drawSlipQrs(root) {
+  const boxes = Array.from(root.querySelectorAll('[data-qr]'));
+  if (!boxes.length) return;
+  try {
+    if (!window.qrcode) await loadScript(QRCODE_URL);
+  } catch (e) {
+    boxes.forEach((b) => { b.textContent = b.dataset.qr; });
+    return;
+  }
+  boxes.forEach((b) => {
+    const qr = qrcode(0, 'M');
+    qr.addData(b.dataset.qr);
+    qr.make();
+    b.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+  });
 }
 
 function slipHtml(l, data) {
   // 列印的表單一律中英並陳（bi：「借用人姓名 Name」）
-  const kv = (k) => '<tr><th>' + bi(k) + '</th><td>' + esc(l[k] || '') + '</td></tr>';
+  const id = l['借用單號'];
   const unit = findUnit(data.units, l['保管單位']);
   const staff = l['身分'] === LOAN_IDENTITY_STAFF;
   const group = (l.group || []).length > 1 ? l.group : [];
   const sup = supervisorTitle(unit);
-  return '<div class="slip"><h1 class="center">' + esc(data.unit || '') + ' 設備借用單<span class="en" style="display:block">' +
-    esc(EN[data.unit] || '') + ' — Equipment Loan Form</span></h1>' +
-    '<div class="row spread meta"><span>借用單號 <span class="en">Loan No.</span>：<strong>' + esc(l['借用單號']) + '</strong></span>' +
-    '<span>狀態 <span class="en">Status</span>：' + esc(l['狀態']) + ' ' + esc(EN[l['狀態']] || '') + '</span>' +
-    '<span>申請時間 <span class="en">Applied</span>：' + esc(l['申請時間']) + '</span></div>' +
-    (l['保管單位'] ? '<div class="meta">保管單位 <span class="en">Custodial Unit</span>：<strong>' + esc(unit ? unit['中文名稱'] + ' ' + unit['簡寫'] : l['保管單位']) + '</strong>' +
-      (unit && unit['英文名稱'] ? ' <span class="en">' + esc(unit['英文名稱']) + '</span>' : '') +
-      (group.length ? '　本次申請共 ' + group.length + ' 張 <span class="en">' + group.length + ' forms in this application</span>：' + esc(group.join('、')) : '') + '</div>' : '') +
-    '<table class="kv slip-table">' + (l['身分'] ? '<tr><th>' + bi('身分') + '</th><td>' + esc(l['身分']) + ' <span class="en">' + esc(EN[l['身分']] || '') + '</span></td></tr>' : '') +
-    ['借用人姓名', '學號或職號', '系所單位'].map(kv).join('') +
-    '<tr><th>手機／分機 <span class="en">Mobile / Ext.</span></th><td>' + esc(l['手機'] || '') + (l['分機'] ? '　分機 Ext. ' + esc(l['分機']) : '') + '</td></tr>' +
-    kv('Email') + (staff ? '' : kv('指導教授')) + kv('用途') + kv('使用地點') +
-    '<tr><th>預計借用期間 <span class="en">Period</span></th><td>' + esc(l['預計借出日']) + ' ～ ' + esc(l['預計歸還日']) + '</td></tr>' + (l['備註'] ? kv('備註') : '') + '</table>' +
-    '<table class="grid-table"><thead><tr><th>#</th><th>系所編號 <span class="en">Equip. No.</span></th><th>名稱／規格 <span class="en">Item</span></th>' +
+  const details = l.details || [];
+  const plan = loanSlipPages(details);
+  const total = 1 + plan.pages.length;
+  const pageNo = (n) => '第 ' + n + '／' + total + ' 頁 <span class="en">Page ' + n + ' of ' + total + '</span>';
+  const title = esc(data.unit || '') + ' 設備借用申請單';
+  const titleEn = esc(EN[data.unit] || '') + ' — Equipment Loan Application';
+  const unitText = unit ? esc(unit['中文名稱'] + ' ' + unit['簡寫']) + (unit['英文名稱'] ? ' <span class="en">' + esc(unit['英文名稱']) + '</span>' : '') : esc(l['保管單位'] || '');
+
+  const f = (label, value, wide) => '<div class="f' + (wide ? ' wide' : '') + '"><span class="k">' + label + '</span><span class="v">' + value + '</span></div>';
+  const days = l['預計借出日'] && l['預計歸還日'] ? daysBetween(l['預計借出日'], l['預計歸還日']) : 0;
+  const cells = [
+    f(bi('身分'), l['身分'] ? esc(l['身分']) + ' <span class="en">' + esc(EN[l['身分']] || '') + '</span>' : ''),
+    f(bi('系所單位'), esc(l['系所單位'] || '')),
+    f(bi('借用人姓名'), esc(l['借用人姓名'] || '')),
+    f(bi('學號或職號'), esc(l['學號或職號'] || '')),
+    f('手機／分機 <span class="en">Mobile / Ext.</span>', esc(l['手機'] || '') + (l['分機'] ? ' ／ ' + esc(l['分機']) : '')),
+    f('Email', esc(l['Email'] || '')),
+  ];
+  if (!staff) cells.push(f(bi('指導教授'), esc(l['指導教授'] || '')));
+  cells.push(f(bi('使用地點'), esc(l['使用地點'] || '')));
+  cells.push(f('借用期間 <span class="en">Period</span>', esc(l['預計借出日'] || '') + ' ～ ' + esc(l['預計歸還日'] || '') +
+    (days > 0 ? '（' + days + ' 天 <span class="en">days</span>）' : ''), cells.length % 2 === 0));
+  cells.push(f(bi('用途'), esc(l['用途'] || ''), true));
+  if (l['備註']) cells.push(f(bi('備註'), esc(l['備註']), true));
+
+  const colgroup = '<colgroup><col style="width:7%"><col style="width:17%"><col><col style="width:12%"><col style="width:13%"><col style="width:12%"></colgroup>';
+  const itemTable = (rows) => '<table class="grid-table slip-items">' + colgroup +
+    '<thead><tr><th>#</th><th>系所編號 <span class="en">Equip. No.</span></th><th>名稱／規格 <span class="en">Item</span></th>' +
     '<th>借出核對 <span class="en">Checked</span></th><th>歸還日期 <span class="en">Returned</span></th><th>歸還經手 <span class="en">Staff</span></th></tr></thead><tbody>' +
-    l.details.map((d, i) => '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(d['系所編號'] || '') + '</strong></td><td>' + esc(d['名稱']) +
-      (d['規格'] ? '<div class="meta">' + esc(d['規格']) + '</div>' : '') + '</td><td></td><td>' + esc((d['歸還時間'] || '').slice(0, 10)) + '</td><td></td></tr>').join('') +
-    '</tbody></table>' +
-    '<p class="meta">借用人同意妥善使用並於預計歸還日前歸還，不得轉借他人；遺失或損壞應立即通知系辦，並依規定賠償。' +
+    rows.map((r) => '<tr><td>' + r.no + '</td><td><strong>' + esc(r.d['系所編號'] || '') + '</strong></td><td>' + esc(r.d['名稱']) +
+      (r.d['規格'] ? '<div class="meta">' + esc(r.d['規格']) + '</div>' : '') + '</td><td></td><td>' + esc((r.d['歸還時間'] || '').slice(0, 10)) + '</td><td></td></tr>').join('') +
+    '</tbody></table>';
+
+  let items;
+  if (plan.inline) {
+    items = itemTable(plan.rows);
+  } else {
+    const sum = loanItemSummary(details);
+    const shown = sum.slice(0, 6);
+    const codes = (g) => g.codes.length > 4 ? g.codes.slice(0, 3).join('、') + ' … ' + g.codes[g.codes.length - 1] : g.codes.join('、');
+    items = '<table class="grid-table slip-sum"><colgroup><col><col style="width:12%"><col style="width:38%"></colgroup>' +
+      '<thead><tr><th>名稱／規格 <span class="en">Item</span></th><th>數量 <span class="en">Qty</span></th><th>系所編號 <span class="en">Equip. No.</span></th></tr></thead><tbody>' +
+      shown.map((g) => '<tr><td>' + esc(g.name) + (g.spec ? '<div class="meta">' + esc(g.spec) + '</div>' : '') + '</td><td><strong>' + g.count + '</strong></td><td>' + esc(codes(g)) + '</td></tr>').join('') +
+      (sum.length > shown.length ? '<tr><td colspan="3">… 另有 ' + (sum.length - shown.length) + ' 種 <span class="en">' + (sum.length - shown.length) + ' more kinds</span></td></tr>' : '') +
+      '</tbody></table>' +
+      '<div class="slip-see">借用細項共 ' + details.length + ' 件，詳第 2' + (total > 2 ? '～' + total : '') + ' 頁' +
+      '<span class="en">Itemized list of ' + details.length + ' items on page' + (total > 2 ? 's 2–' + total : ' 2') + '</span></div>';
+  }
+
+  const head = (n, sub) => '<div class="slip-head"><div class="slip-qr" data-qr="' + esc(loanQrUrl(id)) + '" aria-label="QR"></div>' +
+    '<div class="slip-title"><h1>' + title + (sub ? '<small>' + sub + '</small>' : '') + '<span class="en">' + titleEn + '</span></h1>' +
+    '<div class="meta">借用單號 <span class="en">Loan No.</span>：<strong class="slip-id">' + esc(id) + '</strong>　' +
+    '申請時間 <span class="en">Applied</span>：' + esc(l['申請時間'] || '') + '</div></div>' +
+    '<div class="slip-form">表單 COIC-L01<br>版本 2026.11<br>' + pageNo(n) + '</div></div>';
+
+  const page1 = '<div class="slip-page">' + head(1, '') +
+    '<div class="meta slip-unit">保管單位 <span class="en">Custodial Unit</span>：<strong>' + unitText + '</strong>' +
+    '　狀態 <span class="en">Status</span>：' + esc(l['狀態'] || '') + ' <span class="en">' + esc(EN[l['狀態']] || '') + '</span>' +
+    (group.length ? '<br>本次申請共 ' + group.length + ' 張 <span class="en">' + group.length + ' forms in this application</span>：' + esc(group.join('、')) : '') + '</div>' +
+    '<h2 class="slip-h">一、借用人資料 <span class="en">Borrower</span></h2><div class="slip-info">' + cells.join('') + '</div>' +
+    '<h2 class="slip-h">二、借用物品 <span class="en">Items</span>（共 ' + details.length + ' 件 <span class="en">' + details.length + ' items</span>）</h2>' + items +
+    '<p class="meta slip-terms">借用人同意妥善使用並於預計歸還日前歸還，不得轉借他人；遺失或損壞應立即通知系辦，並依規定賠償。' +
     '<span class="en" style="display:block">The borrower shall use the equipment with care, return it by the due date and not lend it to others. Report any loss or damage to the office immediately; compensation follows university rules.</span></p>' +
+    '<h2 class="slip-h">三、簽核 <span class="en">Signatures</span></h2>' +
     '<div class="signs"><div>借用人簽名 <span class="en">Borrower</span><span></span></div>' +
     (staff ? '<div class="na">指導教授 <span class="en">Advisor</span><span>不適用 N/A</span></div>' : '<div>指導教授 <span class="en">Advisor</span><span></span></div>') +
     (l['需主管簽核'] === '是' ? '<div>' + esc(sup.zh) + ' <span class="en">' + esc(sup.en) + '</span><span></span></div>' : '') +
     '<div>借出經手人 <span class="en">Issued by</span><span></span></div><div>借出日期 <span class="en">Date</span><span></span></div>' +
     '<div>全部歸還確認 <span class="en">All returned</span><span></span></div></div></div>';
+
+  const more = plan.pages.map((rows, i) => '<div class="slip-page">' + head(i + 2, '借用細項 <span class="en">Item List</span>') +
+    '<div class="meta slip-unit">借用人 <span class="en">Borrower</span>：<strong>' + esc(l['借用人姓名'] || '') + '</strong> ' + esc(l['學號或職號'] || '') +
+    '　保管單位 <span class="en">Unit</span>：' + unitText + '　第 ' + rows[0].no + '～' + rows[rows.length - 1].no + ' 件，共 ' + details.length + ' 件</div>' +
+    itemTable(rows) + '</div>').join('');
+
+  return '<div class="slip">' + page1 + more + '</div>';
 }
 
 /** 依序載入縮圖（一次一張，避免同時打太多請求）。 */
@@ -767,6 +855,11 @@ function gotoQr(text, manual) {
   if (!p) {
     toast(t(manual ? '看不懂這個編號' : '這不是本系統的 QR 貼紙'), true);
     return false;
+  }
+  if (p.type === 'LOAN') {
+    state.lookupId = p.key;
+    location.hash = '#/loans/' + encodeURIComponent(p.key);
+    return true;
   }
   location.hash = '#/asset/' + ASSET_TYPES[p.type].qr + '/' + encodeURIComponent(p.key);
   return true;

@@ -38,6 +38,7 @@ const EN = {
     'After submitting you get a loan number. Print the form (or save as PDF), have it signed by your advisor and the head of the custodial unit, then bring it to the department office. Items from different units are split into separate forms, each signed by that unit’s head. Your data is used only to manage this loan.',
   送出申請: 'Submit', 網站: 'Website',
   // 送出後、查詢
+  '借用人請用單號與手機查詢。': 'Borrowers: look up your loan with the loan number and mobile number.',
   '已送出申請。': 'Application submitted.',
   '借用單號 {0}': 'Loan number {0}',
   '（物品屬於不同保管單位，分成 {0} 張，每張各找一位主管簽名）': ' (items belong to different custodial units, so there are {0} forms, each signed by that unit’s head)',

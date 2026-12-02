@@ -100,3 +100,9 @@ test('可借設備分組：同名稱規格合併、統計可借與借出、取�
   assert.deepStrictEqual(cb.items.map((i) => i.code), ['CB-001', 'CB-002', 'CB-003', 'CB-010']);
   assert.deepStrictEqual(groupPublicItems([]), []);
 });
+
+test('QR 文字解析：借用單', () => {
+  assert.deepStrictEqual(parseQrText('https://cgu-coic-asset.github.io/?LL20261116-01'), { type: 'LOAN', key: 'L20261116-01' });
+  assert.deepStrictEqual(parseQrText('l20261116-03'), { type: 'LOAN', key: 'L20261116-03' });
+  assert.deepStrictEqual(parseQrText('LAB-001'), { type: 'ITEM', key: 'LAB-001' });
+});

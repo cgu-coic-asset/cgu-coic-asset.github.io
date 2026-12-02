@@ -131,3 +131,21 @@ test('首頁提醒：申請中超過 3 天、逾期未還', () => {
   assert.deepStrictEqual(r.overdue.map((x) => [x.loan['借用單號'], x.days]), [['C', 1]]);
   assert.strictEqual(L.isLoanOverdue(loans[3], '2026-11-17'), false);
 });
+
+test('借用單物品概要：同名稱規格合併', () => {
+  const g = L.loanItemSummary([
+    { '名稱': 'Chromebook', '規格': 'CX1500', '系所編號': 'CB-001' },
+    { '名稱': 'HDMI 線', '規格': '', '系所編號': 'HDMI-001' },
+    { '名稱': 'Chromebook', '規格': 'CX1500', '系所編號': 'CB-002' },
+  ]);
+  assert.deepStrictEqual(g.map((x) => [x.name, x.count, x.codes.join(',')]), [['Chromebook', 2, 'CB-001,CB-002'], ['HDMI 線', 1, 'HDMI-001']]);
+});
+
+test('借用單分頁：少量印在第 1 頁，多的每頁 15 件', () => {
+  const mk = (n) => Array.from({ length: n }, (_, i) => ({ '名稱': 'x' + i }));
+  assert.strictEqual(L.loanSlipPages(mk(6)).inline, true);
+  const p = L.loanSlipPages(mk(31));
+  assert.strictEqual(p.inline, false);
+  assert.deepStrictEqual(p.pages.map((x) => x.length), [15, 15, 1]);
+  assert.strictEqual(p.pages[2][0].no, 31);
+});

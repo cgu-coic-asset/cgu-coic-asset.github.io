@@ -281,9 +281,49 @@ function loanReminders(loans, today, remindDays) {
   return { stale: stale, overdue: overdue };
 }
 
+/** 借用單第 1 頁最多直接列幾件；超過就第 1 頁只印概要，細項另起頁。 */
+var SLIP_INLINE_MAX = 6;
+/** 細項頁每頁幾件。 */
+var SLIP_ROWS_PER_PAGE = 15;
+
+/**
+ * 借用單物品概要：同名稱＋規格合成一筆 { name, spec, count, codes }，依第一次出現的順序。
+ */
+function loanItemSummary(details) {
+  const groups = [];
+  const index = {};
+  (details || []).forEach(function (d) {
+    const k = (d['名稱'] || '') + '\n' + (d['規格'] || '');
+    let g = index[k];
+    if (!g) {
+      g = index[k] = { name: d['名稱'] || '', spec: d['規格'] || '', count: 0, codes: [] };
+      groups.push(g);
+    }
+    g.count++;
+    if (d['系所編號']) g.codes.push(d['系所編號']);
+  });
+  return groups;
+}
+
+/**
+ * 借用單分頁：件數 ≤ SLIP_INLINE_MAX 時 { inline: true, pages: [] }（細項印在第 1 頁）；
+ * 否則 { inline: false, pages: [[第 1～15 件], …] }，細項從第 2 頁起，每頁 SLIP_ROWS_PER_PAGE 件。
+ * 每件附 no（從 1 起的序號）。
+ */
+function loanSlipPages(details, inlineMax, perPage) {
+  const max = inlineMax == null ? SLIP_INLINE_MAX : inlineMax;
+  const per = perPage || SLIP_ROWS_PER_PAGE;
+  const rows = (details || []).map(function (d, i) { return { no: i + 1, d: d }; });
+  if (rows.length <= max) return { inline: true, rows: rows, pages: [] };
+  const pages = [];
+  for (let i = 0; i < rows.length; i += per) pages.push(rows.slice(i, i + per));
+  return { inline: false, rows: rows, pages: pages };
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
     isLoanOverdue, loanReminders,
+    SLIP_INLINE_MAX, SLIP_ROWS_PER_PAGE, loanItemSummary, loanSlipPages,
     RETURN_MIN_PHOTOS, RETURN_CONDITIONS, RETURN_CASE_TYPES, returnErrors, statusAfterReturn,
     CHECKOUT_MIN_PHOTOS, checkoutErrors,
     loanNotifyRecipients, loanMailContent,
