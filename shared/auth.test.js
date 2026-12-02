@@ -65,3 +65,14 @@ test('Super 可以做所有事', () => {
 test('未登記的權限一律拒絕', () => {
   assert.ok(!can(ROLE_SUPER, 'no.such.permission'));
 });
+
+test('查詢角色：只看未歸還清單', () => {
+  const A = require('./auth.js');
+  assert.strictEqual(A.normalizeLevel('查詢'), 'Query');
+  assert.strictEqual(A.resolveRole('q@x.tw', [{ Email: 'Q@x.tw', 等級: 'Query', 狀態: '啟用' }]), 'Query');
+  assert.strictEqual(A.can('Query', 'clearance.view'), true);
+  assert.strictEqual(A.can('Query', 'loan.manage'), false);
+  assert.strictEqual(A.can('Query', 'asset.view'), false);
+  assert.strictEqual(A.can('Admin', 'clearance.view'), true);
+  assert.strictEqual(A.can('User', 'clearance.view'), false);
+});

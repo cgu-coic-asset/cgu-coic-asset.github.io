@@ -419,3 +419,16 @@ details.card > summary { cursor: pointer; }
 .l02-foot { margin-top: 4mm; padding-top: 1.5mm; border-top: 1px solid var(--line); font-size: .72rem; color: var(--muted); text-align: right; }
 @media print { .l02 .grid-table { font-size: 7.5pt; } .l02 .grid-table th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .l02-rows tbody tr { height: 11mm; } }
 .l02-rows td:first-child, .l02-rows td:nth-child(5), .l02-rows td:nth-child(6) { overflow-wrap: normal; white-space: nowrap; }
+
+/* 未歸還清單 */
+.tablewrap { overflow-x: auto; }
+.clr { min-width: 760px; font-size: .8rem; }
+.clr th .en { display: block; }
+.clr-head h2 { margin: 6px 0 2px; }
+@media print {
+  .clr { min-width: 0; font-size: 8pt; }
+  .clr thead { display: table-header-group; }
+  .clr tr { break-inside: avoid; }
+  .tablewrap { overflow: visible; }
+}
+.clr td:nth-child(2), .clr td:nth-child(5), .clr td:nth-child(7), .clr td:nth-child(8) { white-space: nowrap; overflow-wrap: normal; }

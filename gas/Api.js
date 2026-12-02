@@ -39,6 +39,7 @@ function actions_() {
     'case.close': { perm: 'case.close', write: true, handler: caseClose_ },
     // 處理方式、裁定欄位、附件（Admin），L04 列印用
     'case.get': { perm: 'case.open', handler: caseGet_ },
+    'clearance.data': { perm: 'clearance.view', handler: clearanceData_ },
     'case.update': { perm: 'case.open', write: true, handler: caseUpdate_ },
     'case.attach': { perm: 'case.open', write: true, handler: caseAttach_ },
     'case.file': { perm: 'case.open', handler: caseFile_ },

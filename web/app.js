@@ -66,7 +66,7 @@ class ApiError extends Error {
 }
 
 /** 只讀取的動作；其他動作（寫入）送出前清掉畫面快取。 */
-const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'renew.info', 'renew.file', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
+const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'clearance.data', 'case.get', 'case.file', 'renew.info', 'renew.file', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
   'asset.list', 'asset.get', 'photo.list', 'photo.get', 'fixed.records', 'managed.overview', 'selfcheck.data', 'loan.list', 'loan.get',
   'loan.reminders', 'loan.lookup', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
   'system.status', 'system.alerts', 'handover.status', 'handover.preview', 'handover.download', 'import.current']);
@@ -165,6 +165,7 @@ function prefetchCalls(me) {
   add('case.list', {}, 'case.open');
   add('inventory.batches', {}, 'inventory.record');
   if (me.role === ROLE_USER) add('my.assets', {}, 'self.view');
+  if (me.role === ROLE_QUERY) add('clearance.data', {}, 'clearance.view');
   const type = ASSET_TYPES[storeGet('asset.listType')] ? storeGet('asset.listType') : 'FIXED';
   if (can(me.role, 'asset.view') && !(state.assets && state.assets[type])) calls.push({ action: 'asset.list', payload: { type } });
   return calls.filter((c) => c.action === 'asset.list' || !viewCache.has(c.action + ' ' + JSON.stringify(c.payload)));
@@ -332,6 +333,7 @@ const routes = [
   { re: /^#\/inventory$/, view: viewInventory, perm: 'inventory.record' },
   { re: /^#\/inventory\/([^/]+)$/, view: viewBatch, perm: 'inventory.record' },
   { re: /^#\/cases$/, view: viewCases, perm: 'case.open' },
+  { re: /^#\/clearance$/, view: viewClearance, perm: 'clearance.view' },
   { re: /^#\/cases\/([^/]+)$/, view: viewCase, perm: 'case.open' },
   { re: /^#\/cases\/([^/]+)\/l04$/, view: viewCaseL04, perm: 'case.open' },
   { re: /^#\/loans$/, view: viewLoans, perm: 'loan.manage' },
@@ -402,6 +404,8 @@ const MENU = [
   { href: '#/mine', title: '我名下的財產', sub: '查看、自行盤點', icon: 'user', group: 'main', show: (me) => me.role === ROLE_USER || (can(me.role, 'asset.view') && (me.codes || []).length > 0) },
   { href: '#/scan', title: '掃描 QR', sub: '查看設備資訊', icon: 'scan', group: 'main', show: (me) => me.role === ROLE_USER },
   { href: '#/public', title: '可借設備', sub: '訪客看到的畫面', icon: 'box', group: 'main', show: (me) => me.role === ROLE_USER },
+  { href: '#/clearance', title: '未歸還清單', sub: '離校清查：未還物品與未結案件', icon: 'users', group: 'main', show: (me) => me.role === ROLE_QUERY },
+  { href: '#/clearance', title: '未歸還清單', sub: '離校清查、列印核對、匯出', icon: 'users', group: 'docs', show: (me) => can(me.role, 'asset.view') },
   { href: '#/cases', title: '異常案件', sub: '登記、Super 結案', icon: 'alert', group: 'docs', show: (me) => can(me.role, 'case.open') },
   { href: '#/l02', title: '借用記錄表', sub: 'L02 定期輸出、配合年度盤點', icon: 'doc', group: 'docs', show: (me) => can(me.role, 'asset.view') },
   { href: '#/selfcheck', title: '盤點資料表', sub: '資產自主盤點，每件一頁列印', icon: 'doc', group: 'docs', show: (me) => can(me.role, 'asset.view') },
@@ -439,7 +443,7 @@ function tabItems() {
       { href: '#/loans', label: '借用', icon: 'swap', match: /^#\/(loans|apply|loan|temp|waitlist)\b/ },
       { href: '#/scan', label: '掃描', icon: 'scan', match: /^#\/scan/, scan: true },
       { href: '#/assets', label: '清單', icon: 'list', match: /^#\/(assets|asset)\b/ },
-      { href: '#/more', label: '更多', icon: 'more', match: /^#\/(more|inventory|managed|selfcheck|l02|cases|import|admins|units|system|logs|fixed|mine)\b/ },
+      { href: '#/more', label: '更多', icon: 'more', match: /^#\/(more|inventory|managed|selfcheck|l02|clearance|cases|import|admins|units|system|logs|fixed|mine)\b/ },
     ];
   }
   if (me.role === ROLE_USER) {
@@ -455,7 +459,7 @@ function tabItems() {
 /** 每次換頁更新頂列（返回鍵、學院名稱）與分頁列。 */
 function renderChrome(hash) {
   const brand = (state.config && state.config.brand) || {};
-  const staff = can(state.me.role, 'asset.view');
+  const staff = can(state.me.role, 'asset.view') || state.me.role === ROLE_QUERY;
   document.documentElement.lang = isEn() ? 'en' : 'zh-Hant';
   $('#brandText').innerHTML = esc(staff ? brand.title || '資產管理' : t('設備借用')) + '<small>' + esc(t(brand.unit || '智慧運算學院')) + '</small>';
   $('#back').setAttribute('aria-label', t('返回'));
@@ -3078,6 +3082,59 @@ function l04Html(data) {
     f('結案日期 <span class="en">Closed</span>', esc(String(c['結案時間'] || '').slice(0, 10))) + '</div>' +
     '<div class="signs" style="margin-top:4mm"><div>經辦 <span class="en">Staff</span><span></span></div><div>經管人 <span class="en">Equipment Manager</span><span></span></div></div>' +
     '<p class="meta slip-terms">會議紀錄或核示文件請上傳到系統案件 ' + esc(c['案件編號']) + '；三種處理方式都由 Super 在系統結案。結案前借用人列在未歸還清單。</p></div></div>';
+}
+
+// ----- 未歸還清單（M2-18，離校清查）-----
+
+async function viewClearance(view) {
+  view.innerHTML = '<h1>未歸還清單</h1><p class="muted">載入中…</p>';
+  let data;
+  try { data = await apiView('clearance.data', {}, () => viewClearance(view)); } catch (e) {
+    view.innerHTML = '<h1>未歸還清單</h1><div class="card"><p>' + esc(e.message) + '</p></div>';
+    return;
+  }
+  const ui = state.clrUi || (state.clrUi = { q: '', sort: '學號', desc: false, overdue: false, cases: false, identity: '', temp: true });
+  const manage = can(state.me.role, 'loan.manage');
+  view.innerHTML = '<div class="row spread no-print"><h1>未歸還清單</h1><span class="row"><button type="button" id="clPrint">列印</button><button type="button" id="clCsv">匯出 CSV</button></span></div>' +
+    '<p class="meta muted no-print">全部還沒還、或還有未結異常案件的借用單，每張一列（含建檔期間的臨時借用）。學號一律轉大寫、去空白。列印與匯出都依目前的排序和篩選，最右「核對」欄供紙本比對離校、延畢名單。</p>' +
+    '<div class="card no-print"><div class="fgrid tform">' +
+    '<label>搜尋學號或姓名<input id="clQ" type="search" value="' + esc(ui.q) + '"></label>' +
+    '<label>排序<select id="clSort">' + CLEARANCE_SORTS.map((k) => '<option' + (k === ui.sort ? ' selected' : '') + '>' + k + '</option>').join('') + '</select></label>' +
+    '<label>身分<select id="clId"><option value="">全部</option>' + LOAN_IDENTITIES.map((x) => '<option' + (x === ui.identity ? ' selected' : '') + '>' + x + '</option>').join('') + '</select></label></div>' +
+    '<div class="row" style="margin-top:6px"><label class="radio"><input type="checkbox" id="clDesc"' + (ui.desc ? ' checked' : '') + '> 反向排序</label>' +
+    '<label class="radio"><input type="checkbox" id="clOver"' + (ui.overdue ? ' checked' : '') + '> 只看逾期</label>' +
+    '<label class="radio"><input type="checkbox" id="clCase"' + (ui.cases ? ' checked' : '') + '> 只看有未結案件</label>' +
+    '<label class="radio"><input type="checkbox" id="clTemp"' + (ui.temp ? ' checked' : '') + '> 含臨時借用</label></div></div>' +
+    '<div id="clBody"></div>';
+  let shown = [];
+  const draw = () => {
+    ui.q = $('#clQ').value; ui.sort = $('#clSort').value; ui.identity = $('#clId').value;
+    ui.desc = $('#clDesc').checked; ui.overdue = $('#clOver').checked; ui.cases = $('#clCase').checked; ui.temp = $('#clTemp').checked;
+    shown = sortClearance(filterClearance(data.rows, { q: ui.q, overdue: ui.overdue, cases: ui.cases, identity: ui.identity, temp: ui.temp }), ui.sort, ui.desc);
+    const s = clearanceStats(shown);
+    const scope = [ui.overdue ? '只看逾期' : '', ui.cases ? '只看有未結案件' : '', ui.identity, ui.q ? '搜尋「' + ui.q + '」' : '', ui.temp ? '' : '不含臨時借用'].filter(Boolean).join('、') || '全部未結（未還、未結案件）';
+    const idLink = (r) => !manage ? esc(r.id) : '<a href="#/' + (r.temp ? 'temp/' : 'loans/') + encodeURIComponent(r.id) + '">' + esc(r.id) + '</a>';
+    $('#clBody').innerHTML = '<div class="clr-head"><h2>' + esc(data.unit || '') + ' 設備未歸還清單 <span class="en">Outstanding Equipment Loans</span></h2>' +
+      '<div class="meta">統計時間 <span class="en">As of</span>：' + esc(data.asOf) + '　排序 <span class="en">Sorted by</span>：' + esc(ui.sort) + (ui.desc ? '（反向）' : '') +
+      '　範圍 <span class="en">Scope</span>：' + esc(scope) + '</div></div>' +
+      '<div class="stats"><div class="stat"><strong class="accent">' + s.people + '</strong><span>人</span></div><div class="stat"><strong>' + s.loans + '</strong><span>借用單（張）</span></div>' +
+      '<div class="stat"><strong>' + s.items + '</strong><span>未還物品（件）</span></div><div class="stat"><strong class="' + (s.overdue ? 'bad' : '') + '">' + s.overdue + '</strong><span>逾期（張）</span></div>' +
+      '<div class="stat"><strong class="' + (s.cases ? 'bad' : '') + '">' + s.cases + '</strong><span>未結案件</span></div></div>' +
+      '<div class="tablewrap"><table class="grid-table clr"><colgroup><col style="width:4%"><col style="width:10%"><col style="width:8%"><col style="width:11%"><col style="width:14%"><col><col style="width:10%"><col style="width:11%"><col style="width:10%"><col style="width:4.5%"><col style="width:4.5%"></colgroup>' +
+      '<thead><tr><th>No.</th><th>學號／職號 <span class="en">ID</span></th><th>姓名 <span class="en">Name</span></th><th>系所／身分 <span class="en">Dept.</span></th><th>單號 <span class="en">Loan No.</span></th>' +
+      '<th>未還物品 <span class="en">Items</span></th><th>借出 <span class="en">Out</span></th><th>應還 <span class="en">Due</span></th><th>未結案件 <span class="en">Open Case</span></th><th>續借 <span class="en">Ext.</span></th><th>核對 ✓</th></tr></thead><tbody>' +
+      (shown.map((r, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(r['學號']) + '</td><td>' + esc(r['姓名']) + '</td><td>' + esc(r['系所']) + (r['身分'] ? '<div class="meta">' + esc(r['身分']) + '</div>' : '') +
+        '</td><td>' + idLink(r) + (r.temp ? '<div class="meta">臨時借用</div>' : '') + '</td><td>' + (esc(r['物品'].join('、')) || '—') + '</td><td>' + esc(r['借出日']) + '</td><td>' + esc(r['應還日'] || '—') +
+        (r['逾期天數'] ? '<div><strong style="color:var(--bad)">逾期 ' + r['逾期天數'] + ' 天</strong></div>' : '') + '</td><td>' +
+        (r['案件'].map((c) => esc(c.id) + '<div class="meta">' + esc(c['狀態']) + '</div>').join('') || '—') + '</td><td>' + (esc(r['續借']) || '—') + '</td><td></td></tr>').join('') ||
+        '<tr><td colspan="11" class="muted">沒有符合的資料</td></tr>') + '</tbody></table></div>' +
+      '<p class="meta">本表以統計時間為準。同一人有多張借用單時分列，學號相同者相鄰。<span class="en">As of the time above; one row per loan.</span></p>';
+  };
+  ['#clQ'].forEach((s) => { $(s).oninput = draw; });
+  ['#clSort', '#clId', '#clDesc', '#clOver', '#clCase', '#clTemp'].forEach((s) => { $(s).onchange = draw; });
+  draw();
+  $('#clPrint').onclick = () => window.print();
+  $('#clCsv').onclick = () => downloadCsv(logCsv(CLEARANCE_CSV_COLUMNS, clearanceCsvRows(shown)), '未歸還清單_' + data.today.replace(/-/g, '') + '.csv');
 }
 
 // ----- 借用管理（借用 A）-----

@@ -1,6 +1,6 @@
 /**
  * 角色與權限判斷（純邏輯，前後端共用）。
- * 角色：Guest（訪客）、User（保管人：只看自己名下的帳）、Admin（管理者）、Super（系統管理）。
+ * 角色：Guest（訪客）、User（保管人：只看自己名下的帳）、Query（查詢：只看未歸還清單，給系秘離校清查）、Admin（管理者）、Super（系統管理）。
  * Super 可以做 Admin 的所有事；User 不是管理者，看不到別人的資料。
  * 舊名稱「一等」「二等」讀取時自動視為 Super、Admin。
  */
@@ -9,22 +9,26 @@ var ROLE_GUEST = 'Guest';
 var ROLE_USER = 'User';
 var ROLE_ADMIN = 'Admin';
 var ROLE_SUPER = 'Super';
+var ROLE_QUERY = 'Query';
 
 /** 畫面上顯示的名稱。 */
 var ROLE_LABELS = {
   Guest: 'Guest（訪客）',
   User: 'User（保管人）',
+  Query: 'Query（查詢：未歸還清單）',
   Admin: 'Admin（管理者）',
   Super: 'Super（系統管理）',
 };
 
 /** 帳號名單可設定的等級。 */
-var ACCOUNT_LEVELS = [ROLE_SUPER, ROLE_ADMIN, ROLE_USER];
+var ACCOUNT_LEVELS = [ROLE_SUPER, ROLE_ADMIN, ROLE_USER, ROLE_QUERY];
 
 /** 每個權限允許的角色。新增動作時在這裡登記。 */
 var PERMISSIONS = {
-  'public.view': [ROLE_GUEST, ROLE_USER, ROLE_ADMIN, ROLE_SUPER],
-  'loan.apply': [ROLE_GUEST, ROLE_USER, ROLE_ADMIN, ROLE_SUPER],
+  'public.view': [ROLE_GUEST, ROLE_USER, ROLE_QUERY, ROLE_ADMIN, ROLE_SUPER],
+  'loan.apply': [ROLE_GUEST, ROLE_USER, ROLE_QUERY, ROLE_ADMIN, ROLE_SUPER],
+  // 未歸還清單（離校清查）
+  'clearance.view': [ROLE_QUERY, ROLE_ADMIN, ROLE_SUPER],
   'self.view': [ROLE_USER, ROLE_ADMIN, ROLE_SUPER],
   'inventory.self': [ROLE_USER, ROLE_ADMIN, ROLE_SUPER],
   // 固定資產借用與送修紀錄：User 限自己名下（細部檢查在 FixedRecord.js）
@@ -56,6 +60,7 @@ function normalizeLevel(level) {
   if (v === '一等' || v.toLowerCase() === 'super') return ROLE_SUPER;
   if (v === '二等' || v.toLowerCase() === 'admin') return ROLE_ADMIN;
   if (v.toLowerCase() === 'user') return ROLE_USER;
+  if (v === '查詢' || v.toLowerCase() === 'query') return ROLE_QUERY;
   return '';
 }
 
@@ -89,7 +94,7 @@ function can(role, permission) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    ROLE_GUEST, ROLE_USER, ROLE_ADMIN, ROLE_SUPER, ROLE_LABELS, ACCOUNT_LEVELS, PERMISSIONS,
+    ROLE_GUEST, ROLE_USER, ROLE_QUERY, ROLE_ADMIN, ROLE_SUPER, ROLE_LABELS, ACCOUNT_LEVELS, PERMISSIONS,
     normalizeEmail, normalizeLevel, parseCustodianCodes, resolveRole, can,
   };
 }
