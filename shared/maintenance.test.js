@@ -89,3 +89,14 @@ test('月度提醒信', () => {
   const ok = M.monthlyMailContent({ today: '2026-12-01', backup: { ok: true, name: 'b' }, nasDate: '2026-11-20', capacity: { pct: 10, level: 0 }, cleanup: {} });
   assert.strictEqual(ok.subject, '【資產系統】2026-12 月度提醒');
 });
+
+test('每月提醒信：借用記錄表超過 12 個月提醒', () => {
+  const M = require('./maintenance.js');
+  const base = { today: '2027-09-01', backup: { ok: true, name: 'b' }, nasDate: '2027-08-20', capacity: {}, l02Months: 12 };
+  let m = M.monthlyMailContent(Object.assign({}, base, { l02: { id: 'O20260805-01', date: '2026-08-05' } }));
+  assert.ok(/12 個月前/.test(m.body) && /借用記錄表超過 12 個月未輸出/.test(m.subject));
+  m = M.monthlyMailContent(Object.assign({}, base, { l02: { id: 'O20270805-01', date: '2027-08-05' } }));
+  assert.ok(!/借用記錄表超過/.test(m.subject) && /上次輸出 2027-08-05/.test(m.body));
+  m = M.monthlyMailContent(Object.assign({}, base, { l02: null }));
+  assert.ok(/尚未輸出過，請到系統/.test(m.body));
+});

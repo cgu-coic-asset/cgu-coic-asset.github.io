@@ -302,6 +302,7 @@ function monthlyMaintenance() {
       backup: backup, nasDate: ctx.nasDate, capacity: capacity_(), overdue: overdue,
       cleanup: { blocked: c.blocked, inventory: c.inventory.length, loan: c.loan.length, scans: c.scans.length },
       mask: loansToMask(ctx.loans, ctx.today, setting_('個資遮蔽年數')).length, archivedLogs: archivedLogs,
+      l02: l02LastOutput_(), l02Months: l02RemindMonths(setting_('借用記錄表提醒月數')),
     });
     const to = superEmails_();
     if (to.length) MailApp.sendEmail({ to: to.join(','), subject: mail.subject, body: mail.body, name: '資產管理系統' });

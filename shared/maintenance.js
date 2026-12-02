@@ -170,6 +170,12 @@ function logYearsToArchive(years, currentYear, archived) {
  * 月度提醒信內容。s：{ unit, today, url, backup: { ok, name, error }, nasDate, capacity: { pct, level, usedText },
  *   overdue: [{ id, name, due, days }], cleanup: { inventory, loan, scans, blocked }, mask, archivedLogs: [] }。
  */
+function monthsSinceDate_(d, today) {
+  let m = (+today.slice(0, 4) - +d.slice(0, 4)) * 12 + (+today.slice(5, 7) - +d.slice(5, 7));
+  if (+today.slice(8, 10) < +d.slice(8, 10)) m--;
+  return Math.max(0, m);
+}
+
 function monthlyMailContent(s) {
   const lines = [];
   const warn = [];
@@ -194,6 +200,15 @@ function monthlyMailContent(s) {
   lines.push('5. 可清理的雲端照片：' + (c.blocked ? c.blocked : nClean ? '盤點照片 ' + (c.inventory || 0) + '、借還照片 ' + (c.loan || 0) + '、簽核單 ' + (c.scans || 0) + '（到系統頁確認後清理）' : '無'));
   lines.push('6. 待遮蔽個資的借用單：' + (s.mask ? s.mask + ' 張（到系統頁確認後遮蔽）' : '無'));
   if ((s.archivedLogs || []).length) lines.push('7. 已封存 LOG：' + s.archivedLogs.join('、') + ' 年');
+  // 借用記錄表 L02：每學年配合年度盤點輸出一次，距上次輸出超過設定月數就提醒
+  if (s.l02Months) {
+    const last = s.l02 && s.l02.date;
+    const months = last ? monthsSinceDate_(last, s.today) : null;
+    const due = months === null || months >= s.l02Months;
+    lines.push('8. 借用記錄表（L02）：' + (last ? '上次輸出 ' + last + '（' + s.l02.id + '，' + months + ' 個月前）' : '尚未輸出過') +
+      (due ? '，請到系統「借用記錄表」輸出' : ''));
+    if (due && last) warn.push('借用記錄表超過 ' + s.l02Months + ' 個月未輸出');
+  }
   lines.push('', '系統：' + (s.url || ''), '（這封信由系統每月 1 號自動寄出）');
   return {
     subject: '【資產系統】' + s.today.slice(0, 7) + ' 月度提醒' + (warn.length ? '：' + warn.join('、') : ''),

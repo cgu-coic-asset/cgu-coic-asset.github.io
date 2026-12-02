@@ -66,7 +66,7 @@ class ApiError extends Error {
 }
 
 /** 只讀取的動作；其他動作（寫入）送出前清掉畫面快取。 */
-const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
+const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
   'asset.list', 'asset.get', 'photo.list', 'photo.get', 'fixed.records', 'managed.overview', 'selfcheck.data', 'loan.list', 'loan.get',
   'loan.reminders', 'loan.lookup', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
   'system.status', 'system.alerts', 'handover.status', 'handover.preview', 'handover.download', 'import.current']);
@@ -336,6 +336,9 @@ const routes = [
   { re: /^#\/temp\/([^/]+)$/, view: viewTempEdit, perm: 'loan.manage' },
   { re: /^#\/managed$/, view: viewManaged, perm: 'asset.view' },
   { re: /^#\/selfcheck(?:\/([^/]+))?$/, view: viewSelfCheck, perm: 'asset.view' },
+  { re: /^#\/l02$/, view: (v, p) => viewL02(v, p), perm: 'asset.view' },
+  { re: /^#\/l02\/out\/([^/]+)$/, view: viewL02Output, perm: 'asset.view' },
+  { re: /^#\/l02\/asset\/([^/]+)$/, view: viewL02Asset, perm: 'asset.view' },
   { re: /^#\/logs(?:\/(.+))?$/, view: viewLogs, perm: 'log.view' },
   { re: /^#\/system$/, view: viewSystem, perm: 'system.manage' },
   { re: /^#\/fixed\/([^/]+)$/, view: viewFixedRecords, perm: 'fixed.record' },
@@ -394,6 +397,7 @@ const MENU = [
   { href: '#/scan', title: '掃描 QR', sub: '查看設備資訊', icon: 'scan', group: 'main', show: (me) => me.role === ROLE_USER },
   { href: '#/public', title: '可借設備', sub: '訪客看到的畫面', icon: 'box', group: 'main', show: (me) => me.role === ROLE_USER },
   { href: '#/cases', title: '異常案件', sub: '登記、Super 結案', icon: 'alert', group: 'docs', show: (me) => can(me.role, 'case.open') },
+  { href: '#/l02', title: '借用記錄表', sub: 'L02 定期輸出、配合年度盤點', icon: 'doc', group: 'docs', show: (me) => can(me.role, 'asset.view') },
   { href: '#/selfcheck', title: '盤點資料表', sub: '資產自主盤點，每件一頁列印', icon: 'doc', group: 'docs', show: (me) => can(me.role, 'asset.view') },
   { href: '#/import', title: '匯入學校清冊', sub: 'Excel', icon: 'upload', group: 'docs', show: (me) => can(me.role, 'asset.import') },
   { href: '#/public', title: '可借設備', sub: '訪客看到的畫面', icon: 'box', group: 'docs', show: (me) => can(me.role, 'asset.view') },
@@ -429,7 +433,7 @@ function tabItems() {
       { href: '#/loans', label: '借用', icon: 'swap', match: /^#\/(loans|apply|loan|temp)\b/ },
       { href: '#/scan', label: '掃描', icon: 'scan', match: /^#\/scan/, scan: true },
       { href: '#/assets', label: '清單', icon: 'list', match: /^#\/(assets|asset)\b/ },
-      { href: '#/more', label: '更多', icon: 'more', match: /^#\/(more|inventory|managed|selfcheck|cases|import|admins|units|system|logs|fixed|mine)\b/ },
+      { href: '#/more', label: '更多', icon: 'more', match: /^#\/(more|inventory|managed|selfcheck|l02|cases|import|admins|units|system|logs|fixed|mine)\b/ },
     ];
   }
   if (me.role === ROLE_USER) {
@@ -2491,6 +2495,178 @@ function tempSlipHtml(l, unitName) {
   return '<div class="slip">' + page1 + more + '</div>';
 }
 
+// ----- 借用記錄表 L02（M2-10）-----
+// 定期輸出的固定資產借用／送修紀錄清冊：選期間與條件 → 預覽（憑證缺漏提醒）→ 建立輸出紀錄並列印 → 上傳簽好的掃描檔。
+
+function openBase64File(f) {
+  const bin = atob(f.base64); const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  window.open(URL.createObjectURL(new Blob([arr], { type: f.mime })), '_blank');
+}
+
+async function uploadPicked(file, action, payload) {
+  let blob = file, mime = file.type;
+  if (mime !== 'application/pdf') { blob = await compressImage(file, 2400, 0.85); mime = 'image/jpeg'; }
+  return api(action, Object.assign({}, payload, { base64: await blobToBase64(blob), mime, name: file.name }));
+}
+
+async function viewL02(view, params, filter) {
+  view.innerHTML = '<h1>借用記錄表</h1><p class="muted">載入中…</p>';
+  let data;
+  try { data = await api('l02.data', filter || {}); } catch (e) {
+    view.innerHTML = '<h1>借用記錄表</h1><div class="card"><p>' + esc(e.message) + '</p></div>';
+    return;
+  }
+  const f = data.filter;
+  const s = data.summary;
+  const ay = academicYearStart(data.today);
+  const prevAy = (+ay.slice(0, 4) - 1) + '-08-01';
+  const opt = (list, cur, all) => '<option value="">' + all + '</option>' + list.map((o) => '<option value="' + esc(o.code) + '"' + (o.code === cur ? ' selected' : '') + '>' +
+    esc(o.code + (o.name ? ' ' + o.name : '')) + '</option>').join('');
+  const missing = [];
+  data.groups.forEach((g) => g.rows.forEach((r) => { if (!r['已上傳']) missing.push({ g, r }); }));
+  view.innerHTML = '<h1>借用記錄表</h1>' +
+    '<div class="intro">' + icon('info', true) + '<span>學校「儀器設備校內/校外借用記錄表」（COIC-L02）：每學年配合年度盤點輸出一次。期間內有交集的借用、送修紀錄每筆一列（期間前借出、期間內歸還或期末仍借出都算），本期沒有紀錄的資產不印；頁底只有製表人簽名，每筆的簽名在原始憑證上。</span></div>' +
+    '<div class="card"><div class="fgrid tform">' +
+    '<label>期間起<input id="l2From" type="date" value="' + esc(f.from) + '"></label><label>期間迄<input id="l2To" type="date" value="' + esc(f.to) + '"></label>' +
+    '<label>保管人<select id="l2Cust">' + opt(data.options.custodians, f.custodian, '全部') + '</select></label>' +
+    '<label>部門<select id="l2Dept">' + opt(data.options.depts, f.dept, '全部') + '</select></label>' +
+    '<label>事件<select id="l2Ev"><option value="">借用與送修</option>' + FR_EVENTS.map((x) => '<option' + (x === f.event ? ' selected' : '') + '>' + x + '</option>').join('') + '</select></label></div>' +
+    '<div class="row" style="margin-top:8px"><button type="button" class="small" data-p="' + data.defaultPeriod.from + '|' + data.defaultPeriod.to + '">上次輸出隔天～今天</button>' +
+    '<button type="button" class="small" data-p="' + ay + '|' + data.today + '">本學年至今</button>' +
+    '<button type="button" class="small" data-p="' + prevAy + '|' + (+ay.slice(0, 4)) + '-07-31">上學年</button>' +
+    '<button type="button" class="primary" id="l2Go">預覽</button></div></div>' +
+    '<div class="stats"><div class="stat"><strong class="accent">' + s.assets + '</strong><span>資產（件）</span></div><div class="stat"><strong>' + s.records + '</strong><span>紀錄（筆）</span></div>' +
+    '<div class="stat"><strong>' + s.borrow + '／' + s.repair + '</strong><span>借用／送修</span></div><div class="stat"><strong class="' + (s.missing ? 'bad' : '') + '">' + s.missing + '</strong><span>憑證未上傳</span></div>' +
+    '<div class="stat"><strong>' + s.open + '</strong><span>期末仍進行中</span></div></div>' +
+    (missing.length ? '<details class="card"><summary><strong style="color:var(--bad)">憑證未上傳 ' + missing.length + ' 筆</strong>（輸出前建議先補上傳）</summary><ul class="list">' +
+      missing.map((m) => '<li><a href="#/fixed/' + encodeURIComponent(m.g.asset['資產編號']) + '">' + esc(m.g.asset['資產編號']) + ' ' + esc(m.g.asset['名稱']) + '</a>' +
+        '<div class="meta">' + esc(m.r['紀錄編號']) + '｜' + esc(m.r['事件']) + '｜' + esc(m.r['憑證']) +
+        (m.r['來源'] === FR_SOURCE_LOAN_A ? '（到借用單上傳簽好的單）' : '（到該資產的借用與送修紀錄上傳）') + '</div></li>').join('') + '</ul></details>' : '') +
+    '<div class="row"><button type="button" class="primary" id="l2Make"' + (s.assets ? '' : ' disabled') + '>建立輸出紀錄並列印</button>' +
+    '<span class="meta muted">會產生輸出編號（O日期-序號），之後可重印並上傳簽好的掃描檔</span></div>' +
+    '<div class="card"><h2>歷次輸出</h2><ul class="list">' + (data.outputs.map((o) => '<li><div class="row spread"><a href="#/l02/out/' + encodeURIComponent(o['輸出編號']) + '"><strong>' +
+      esc(o['輸出編號']) + '</strong></a><span class="chip ' + (o['掃描檔'] ? 'ok' : 'warn') + '">' + (o['掃描檔'] ? '已上傳簽名掃描' : '待上傳簽名掃描') + '</span></div>' +
+      '<div class="meta">' + esc(o['期間起']) + ' ～ ' + esc(o['期間迄']) + '｜' + esc(o['件數']) + ' 件 ' + esc(o['筆數']) + ' 筆｜憑證未上傳 ' + esc(o['憑證未上傳']) + '｜製表 ' + esc(o['製表人']) + '</div></li>').join('') ||
+      '<li class="muted">還沒有輸出過</li>') + '</ul></div>' +
+    (s.assets ? '<h2 class="no-print">預覽</h2>' + l02Html(data.groups, { unit: data.unit, from: f.from, to: f.to, outputId: '', preparer: '' }) : '');
+  const read = () => ({ from: $('#l2From').value, to: $('#l2To').value, custodian: $('#l2Cust').value, dept: $('#l2Dept').value, event: $('#l2Ev').value });
+  view.querySelectorAll('[data-p]').forEach((b) => { b.onclick = () => { const [a, z] = b.dataset.p.split('|'); $('#l2From').value = a; $('#l2To').value = z; viewL02(view, params, read()); }; });
+  $('#l2Go').onclick = () => viewL02(view, params, read());
+  $('#l2Make').onclick = async (ev) => {
+    const cur = read();
+    ev.target.disabled = true;
+    try {
+      const r = await api('l02.create', cur);
+      location.hash = '#/l02/out/' + encodeURIComponent(r.output['輸出編號']);
+    } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+  };
+  view.querySelectorAll('.slip-page').forEach((p, i) => { if (i) p.classList.add('pb'); });
+}
+
+/** 重印某次輸出，並上傳簽好的掃描檔。 */
+async function viewL02Output(view, params) {
+  const id = params[0];
+  view.innerHTML = '<p class="muted">載入中…</p>';
+  let data;
+  try { data = await api('l02.output', { id }); } catch (e) {
+    view.innerHTML = '<div class="card"><p>' + esc(e.message) + '</p></div><a class="btn" href="#/l02">回借用記錄表</a>';
+    return;
+  }
+  const o = data.output;
+  const files = String(o['掃描檔'] || '').split(',').filter(Boolean);
+  view.innerHTML = '<div class="card no-print"><h2>輸出 ' + esc(o['輸出編號']) + '</h2><div class="meta">期間 ' + esc(o['期間起']) + ' ～ ' + esc(o['期間迄']) + '｜' +
+    esc(o['件數']) + ' 件 ' + esc(o['筆數']) + ' 筆｜製表 ' + esc(o['製表人']) + '｜建立 ' + esc(o['建立時間']) + '</div>' +
+    '<p class="meta">列印後由製表人簽名，掃描或拍照上傳到這裡。重印時依當時的條件重新整理，之後補上傳的憑證會顯示已上傳。</p>' +
+    '<div class="row">' + files.map((f, i) => '<button type="button" class="small" data-file="' + esc(f) + '">簽名掃描 ' + (i + 1) + '</button>').join('') +
+    '<button type="button" id="l2Up">' + icon('upload', true) + ' 上傳簽好的掃描檔</button><input type="file" id="l2File" accept="image/*,application/pdf" hidden></div></div>' +
+    l02Html(data.groups, { unit: data.unit, from: o['期間起'], to: o['期間迄'], outputId: o['輸出編號'], preparer: o['製表人'] }) +
+    '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">列印借用記錄表</button><a class="btn" href="#/l02">回借用記錄表</a></div>';
+  view.querySelectorAll('.slip-page').forEach((p, i) => { if (i) p.classList.add('pb'); });
+  $('#slipPrint').onclick = () => window.print();
+  view.querySelectorAll('[data-file]').forEach((b) => { b.onclick = async () => { try { openBase64File(await api('l02.file', { id, fileId: b.dataset.file })); } catch (e) { toast(e.message, true); } }; });
+  $('#l2Up').onclick = () => $('#l2File').click();
+  $('#l2File').onchange = async () => {
+    const file = $('#l2File').files[0];
+    $('#l2File').value = '';
+    if (!file) return;
+    try { toast('上傳中…'); await uploadPicked(file, 'l02.attach', { id }); toast('已上傳'); viewL02Output(view, params); } catch (e) { toast(e.message, true); }
+  };
+}
+
+/** 單件資產的借用記錄表（全部期間，不建立輸出紀錄）。 */
+async function viewL02Asset(view, params) {
+  const key = params[0];
+  view.innerHTML = '<p class="muted">載入中…</p>';
+  let data;
+  try { data = await api('l02.data', { key }); } catch (e) {
+    view.innerHTML = '<div class="card"><p>' + esc(e.message) + '</p></div>';
+    return;
+  }
+  const back = '<a class="btn" href="#/fixed/' + encodeURIComponent(key) + '">回借用與送修紀錄</a>';
+  if (!data.groups.length) { view.innerHTML = '<div class="card"><p>這件資產還沒有借用或送修紀錄。</p></div>' + back; return; }
+  view.innerHTML = l02Html(data.groups, { unit: data.unit, from: '', to: '', outputId: '', preparer: '' }) +
+    '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">列印借用記錄表</button>' + back + '</div>';
+  view.querySelectorAll('.slip-page').forEach((p, i) => { if (i) p.classList.add('pb'); });
+  $('#slipPrint').onclick = () => window.print();
+}
+
+/** L02 版面：多件時第一頁彙總（製表人簽在彙總頁），每件一張表、每頁 12 筆，每頁底印輸出編號、財產編號與頁碼。 */
+function l02Html(groups, meta) {
+  const PER = 12;
+  const pages = [];
+  const multi = groups.length > 1;
+  if (multi) pages.push({ kind: 'sum' });
+  groups.forEach((g) => {
+    for (let i = 0; i < g.rows.length; i += PER) pages.push({ kind: 'asset', g, rows: g.rows.slice(i, i + PER), first: i === 0, last: i + PER >= g.rows.length });
+  });
+  const total = pages.length;
+  const period = meta.from ? esc(meta.from) + ' ～ ' + esc(meta.to) : '全部期間 All';
+  const sign = '<p class="meta" style="margin-top:4mm">上列紀錄經與系統資料及原始憑證核對無誤。<span class="en" style="display:block">The records above have been checked against the system and the original signed documents.</span></p>' +
+    '<div class="signs" style="grid-template-columns:1fr 1fr"><div>製表人 <span class="en">Prepared by</span>' + (meta.preparer ? '（' + esc(meta.preparer) + '）' : '') + '<span></span></div>' +
+    '<div>日期 <span class="en">Date</span><span></span></div></div>';
+  const top = (sub) => '<div class="slip-head l02-head"><div class="slip-title"><h1>' + esc(meta.unit || '') + ' 儀器設備校內／校外借用記錄表' + (sub ? '<small>' + sub + '</small>' : '') +
+    '<span class="en">' + esc(EN[meta.unit] || '') + ' — Equipment On-/Off-Campus Loan Record</span></h1>' +
+    '<div class="meta">記錄期間 <span class="en">Period</span>：<strong>' + period + '</strong>　輸出 <span class="en">Output</span>：<strong>' + esc(meta.outputId || '（預覽）') + '</strong></div></div>' +
+    '<div class="slip-form">表單 COIC-L02<br>版本 2026.12<br>定期輸出</div></div>';
+  const foot = (n, key) => '<div class="l02-foot">輸出 ' + esc(meta.outputId || '預覽') + (key ? '｜財產編號 ' + esc(key) : '') + '｜列印 ' + taipeiToday() +
+    '｜第 ' + n + '／' + total + ' 頁 <span class="en">Page ' + n + ' of ' + total + '</span></div>';
+  const date = (d) => d ? esc(String(d).slice(0, 10).replace(/-/g, '/')) : '';
+  const md = (d) => d ? esc(String(d).slice(5, 10).replace('-', '/')) : '';
+  return '<div class="slip l02">' + pages.map((p, i) => {
+    const n = i + 1;
+    if (p.kind === 'sum') {
+      const s = l02Summary(groups.map((g) => ({ rows: g.rows.map((r) => ({ rec: { '事件': r['事件'], '狀態': r['狀態'] }, voucher: { uploaded: r['已上傳'] } })) })));
+      return '<div class="slip-page">' + top('彙總 <span class="en">Summary</span>') +
+        '<p class="meta">本次共 ' + s.assets + ' 件資產、' + s.records + ' 筆紀錄（借用 ' + s.borrow + '、送修 ' + s.repair + '）；憑證未上傳 ' + s.missing + ' 筆；期末仍進行中 ' + s.open + ' 筆。本期沒有紀錄的資產不印。</p>' +
+        '<table class="grid-table"><colgroup><col style="width:18%"><col style="width:13%"><col><col style="width:16%"><col style="width:8%"><col style="width:10%"></colgroup>' +
+        '<thead><tr><th>財產編號 <span class="en">Asset No.</span></th><th>系所編號 <span class="en">Equip. No.</span></th><th>名稱 <span class="en">Equipment</span></th>' +
+        '<th>保管人 <span class="en">Custodian</span></th><th>筆數 <span class="en">Rec.</span></th><th>憑證缺 <span class="en">Missing</span></th></tr></thead><tbody>' +
+        groups.map((g) => '<tr><td>' + esc(g.asset['資產編號']) + '</td><td>' + esc(g.asset['系所編號']) + '</td><td>' + esc(g.asset['名稱']) + '</td><td>' +
+          esc(g.asset['保管人代號'] + ' ' + g.asset['保管人姓名']) + '</td><td>' + g.rows.length + '</td><td>' + (g.rows.filter((r) => !r['已上傳']).length || '') + '</td></tr>').join('') +
+        '</tbody></table>' + sign + foot(n, '') + '</div>';
+    }
+    const a = p.g.asset;
+    const head = '<table class="grid-table l02-asset"><colgroup><col style="width:13%"><col style="width:20%"><col style="width:13%"><col><col style="width:12%"><col style="width:20%"></colgroup><tbody>' +
+      '<tr><th>財產編號 <span class="en">Asset No.</span></th><td><strong>' + esc(a['資產編號']) + '</strong></td><th>儀器設備名稱 <span class="en">Equipment</span></th><td colspan="3">' +
+      esc(a['名稱']) + (a['廠牌規格'] ? '（' + esc(a['廠牌規格']) + '）' : '') + '</td></tr>' +
+      '<tr><th>系所編號 <span class="en">Equip. No.</span></th><td>' + esc(a['系所編號'] || '—') + '</td><th>' + (a['序號是請購案號'] ? '請購案號' : '序號') + ' <span class="en">Serial No.</span></th><td>' +
+      esc(a['序號'] || '') + '</td><th>保管人 <span class="en">Custodian</span></th><td>' + esc(a['保管人代號'] + ' ' + a['保管人姓名']) + '</td></tr>' +
+      '<tr><th>配件 <span class="en">Accessories</span></th><td colspan="5">' + esc(a['配件'] || '') + '</td></tr></tbody></table>';
+    const rows = '<table class="grid-table l02-rows"><colgroup><col style="width:14.5%"><col style="width:11%"><col><col style="width:10%"><col style="width:12%"><col style="width:12%"><col style="width:6%"><col style="width:17%"></colgroup>' +
+      '<thead><tr><th>紀錄編號 <span class="en">Record</span></th><th>事件・原因・地點 <span class="en">Event / Reason / Place</span></th><th>借用人・部門（廠商） <span class="en">Borrower / Dept. (Vendor)</span></th>' +
+      '<th>預計期間 <span class="en">Planned</span></th><th>借出・經辦 <span class="en">Out / Staff</span></th><th>歸還・經辦 <span class="en">Returned / Staff</span></th><th>狀況 <span class="en">Cond.</span></th>' +
+      '<th>簽名憑證 <span class="en">Signed Proof</span></th></tr></thead><tbody>' +
+      p.rows.map((r) => '<tr><td>' + esc(r['紀錄編號']) + '</td><td>' + esc(r['事件']) + '・' + esc(r['原因']) + '<br>' + esc(r['地點']) + '</td><td>' + esc(r['借用人']) + '<br>' + esc(r['借用部門或廠商']) +
+        '</td><td>' + md(r['預計開始']) + '～' + md(r['預計結束']) + '</td><td>' + date(r['借出日']) + '<br>' + esc(r['經辦']) + '</td><td>' +
+        (r['狀態'] === FR_OPEN ? '進行中 <span class="en">Open</span>' : date(r['歸還日期']) + '<br>' + esc(r['歸還經辦'])) + '</td><td>' + esc(r['歸還狀況'] || '') + '</td><td>' + esc(r['憑證']) + '<br>' +
+        (r['已上傳'] ? '✓ 已上傳' : '<strong>✗ 憑證未上傳</strong>') + '</td></tr>').join('') + '</tbody></table>';
+    const tail = p.last ? '<p class="meta">本件本期 ' + p.g.rows.length + ' 筆（借用 ' + p.g.rows.filter((r) => r['事件'] !== '送修').length + '、送修 ' +
+      p.g.rows.filter((r) => r['事件'] === '送修').length + '）；目前狀態：' + esc(a['狀態']) + '。</p>' + (multi ? '' : sign) : '';
+    return '<div class="slip-page">' + top(p.first ? '' : '（續）<span class="en">(cont.)</span>') + head + rows + tail + foot(n, a['資產編號']) + '</div>';
+  }).join('') + '</div>';
+}
+
 // ----- 借用管理（借用 A）-----
 
 /** 單張借用單的作廢、重新申請、立即刪除按鈕。 */
@@ -3135,7 +3311,11 @@ async function viewFixedRecords(view, params) {
       (r['備註'] ? '<div class="meta">' + esc(r['備註']) + '</div>' : '') +
       (open ? '' : '<div class="meta">歸還 ' + esc(r['歸還日期']) + '｜經辦 ' + esc(r['歸還經辦']) + '｜' + esc(r['歸還狀況']) + (r['歸還說明'] ? '：' + esc(r['歸還說明']) : '') + '</div>') +
       (open && r['來源'] !== FR_SOURCE_LOAN_A ? '<div class="row" style="margin-top:6px"><button type="button" class="small" data-edit="' + esc(r['紀錄編號']) + '">修改</button>' +
-        '<button type="button" class="small primary" data-ret="' + esc(r['紀錄編號']) + '">歸還／送修回來</button></div>' : '') + '</li>';
+        '<button type="button" class="small primary" data-ret="' + esc(r['紀錄編號']) + '">歸還／送修回來</button></div>' : '') +
+      (r['來源'] === FR_SOURCE_LOAN_A ? '<div class="meta">簽名憑證：借用單的 L05（在借用單上傳）</div>' :
+        '<div class="row" style="margin-top:6px"><span class="meta">簽名憑證（' + (r['事件'] === '送修' ? '送修單' : '借用單') + '）：</span>' +
+        String(r['簽核單'] || '').split(',').filter(Boolean).map((f, i) => '<button type="button" class="small" data-vf="' + esc(r['紀錄編號']) + '|' + esc(f) + '">掃描 ' + (i + 1) + '</button>').join('') +
+        '<button type="button" class="small" data-vup="' + esc(r['紀錄編號']) + '">' + icon('upload', true) + ' 上傳</button></div>') + '</li>';
   };
   view.innerHTML = '<h1>' + esc(a['名稱']) + '</h1><p class="meta muted">' + esc(a['資產編號']) + '｜' + esc(a['廠牌規格'] || '') + '｜保管人 ' + esc(a['保管人'] || '') +
     (a['配件'] ? '｜配件 ' + esc(a['配件']) : '') + '</p><div class="row" style="margin:-4px 0 10px"><span class="chip">' + esc(a['狀態']) + '</span></div>' +
@@ -3143,12 +3323,24 @@ async function viewFixedRecords(view, params) {
     (a['狀態'] === '在庫' ? '<span class="row"><button type="button" class="primary" data-new="借用">＋ 借用</button><button type="button" data-new="送修">＋ 送修</button></span>'
       : '<span class="meta muted">目前' + esc(a['狀態']) + '，在庫才能新增</span>') + '</div>' +
     '<p class="meta muted">依學校「儀器設備校內/校外借用記錄表」。每次新增、修改都會自動記錄。</p>' +
-    '<ul class="list">' + (data.records.map(rec).join('') || '<li class="muted">還沒有紀錄</li>') + '</ul></div>' +
-    '<a class="btn" href="' + back + '">返回</a>';
+    '<ul class="list">' + (data.records.map(rec).join('') || '<li class="muted">還沒有紀錄</li>') + '</ul><input type="file" id="vFile" accept="image/*,application/pdf" hidden></div>' +
+    '<div class="row"><a class="btn" href="' + back + '">返回</a>' + (can(state.me.role, 'asset.view') && data.records.length ? '<a class="btn" href="#/l02/asset/' +
+      encodeURIComponent(a['資產編號']) + '">列印借用記錄表（本件全部期間）</a>' : '') + '</div>';
   const reload = () => viewFixedRecords(view, params);
   view.querySelectorAll('[data-new]').forEach((b) => { b.onclick = () => fixedRecordDialog(a, null, b.dataset.new, reload); });
   view.querySelectorAll('[data-edit]').forEach((b) => { b.onclick = () => fixedRecordDialog(a, data.records.find((r) => r['紀錄編號'] === b.dataset.edit), null, reload); });
   view.querySelectorAll('[data-ret]').forEach((b) => { b.onclick = () => fixedReturnDialog(data.records.find((r) => r['紀錄編號'] === b.dataset.ret), reload); });
+  view.querySelectorAll('[data-vf]').forEach((b) => {
+    b.onclick = async () => { const [rid, fid] = b.dataset.vf.split('|'); try { openBase64File(await api('fixed.file', { id: rid, fileId: fid })); } catch (e) { toast(e.message, true); } };
+  });
+  let upFor = '';
+  view.querySelectorAll('[data-vup]').forEach((b) => { b.onclick = () => { upFor = b.dataset.vup; $('#vFile').click(); }; });
+  $('#vFile').onchange = async () => {
+    const file = $('#vFile').files[0];
+    $('#vFile').value = '';
+    if (!file || !upFor) return;
+    try { toast('上傳中…'); await uploadPicked(file, 'fixed.attach', { id: upFor }); toast('已上傳'); reload(); } catch (e) { toast(e.message, true); }
+  };
 }
 
 /** 新增（event）或修改（rec）紀錄。 */

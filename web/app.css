@@ -410,3 +410,12 @@ details.card > summary { cursor: pointer; }
 .mailbox { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 6px 0; }
 .mailbox summary { cursor: pointer; }
 .mailbox pre { white-space: pre-wrap; word-break: break-word; font-size: .8rem; background: var(--chip); padding: 8px; border-radius: 8px; margin: 8px 0 0; }
+
+/* 借用記錄表 L02 */
+.l02 .slip-head.l02-head { grid-template-columns: 1fr auto; }
+.l02 .grid-table { font-size: .78rem; }
+.l02 .grid-table th { background: var(--chip); }
+.l02-asset th { font-weight: 600; }
+.l02-foot { margin-top: 4mm; padding-top: 1.5mm; border-top: 1px solid var(--line); font-size: .72rem; color: var(--muted); text-align: right; }
+@media print { .l02 .grid-table { font-size: 7.5pt; } .l02 .grid-table th { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .l02-rows tbody tr { height: 11mm; } }
+.l02-rows td:first-child, .l02-rows td:nth-child(5), .l02-rows td:nth-child(6) { overflow-wrap: normal; white-space: nowrap; }
