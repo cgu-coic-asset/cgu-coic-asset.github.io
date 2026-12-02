@@ -42,6 +42,10 @@ function actions_() {
     'loan.photo': { perm: 'loan.manage', write: true, handler: loanPhoto_ },
     'loan.checkout': { perm: 'loan.manage', write: true, handler: loanCheckout_ },
     'loan.return': { perm: 'loan.manage', write: true, handler: loanReturn_ },
+    // 作廢（申請中 → 回收區）、從回收區重新申請、Super 立即永久刪除
+    'loan.void': { perm: 'loan.manage', write: true, handler: loanVoid_ },
+    'loan.reapply': { perm: 'loan.manage', write: true, handler: loanReapply_ },
+    'loan.purge': { perm: 'loan.purge', write: true, handler: loanPurge_ },
     'managed.overview': { perm: 'asset.view', handler: managedOverview_ },
     'selfcheck.data': { perm: 'asset.view', handler: selfCheckData_ },
     'log.query': { perm: 'log.view', handler: logQuery_ },

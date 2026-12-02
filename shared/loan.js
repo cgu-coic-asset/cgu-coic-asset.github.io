@@ -3,6 +3,11 @@
  * 流程：訪客申請（申請中）→ Admin 借出（借出中）→ 分批歸還 → 全部歸還結案（已歸還）；申請中逾期自動作廢（已作廢）。
  */
 
+if (typeof module !== 'undefined' && typeof isLendable === 'undefined') {
+  var isLendable = require('./assetList.js').isLendable;
+  var compareItemCodes = require('./item.js').compareItemCodes;
+}
+
 var LOAN_APPLIED = '申請中';
 var LOAN_OUT = '借出中';
 var LOAN_RETURNED = '已歸還';
@@ -320,10 +325,94 @@ function loanSlipPages(details, inlineMax, perPage) {
   return { inline: false, rows: rows, pages: pages };
 }
 
+// ----- 作廢、回收區、重新申請 -----
+
+/** 手動作廢的原因（選「其他」要寫說明）。系統自動作廢的原因寫「逾期未借出」。 */
+var VOID_REASONS = ['測試', '申請人不借了', '申請人停權', '其他'];
+var VOID_REASON_EXPIRED = '逾期未借出';
+/** 作廢的單在回收區保留幾天（設定「作廢保留天數」空白或不合法時用這個）。 */
+var VOID_KEEP_DAYS = 30;
+
+function voidKeepDays(settingText) {
+  const n = parseInt(settingText, 10);
+  return n > 0 ? n : VOID_KEEP_DAYS;
+}
+
+/** 作廢原因檢查：回傳錯誤訊息，沒問題回傳空字串。 */
+function voidReasonError(reason, note) {
+  if (VOID_REASONS.indexOf(reason) === -1) return '請選擇作廢原因';
+  if (reason === '其他' && !String(note || '').trim()) return '原因選「其他」時請寫說明';
+  return '';
+}
+
+/** 回收區還剩幾天永久刪除（以結案時間＝作廢時間起算）；不是已作廢或沒有作廢時間回傳 -1。 */
+function voidDaysLeft(loan, today, keepDays) {
+  if (loan['狀態'] !== LOAN_VOID) return -1;
+  const at = String(loan['結案時間'] || '').slice(0, 10);
+  if (!normalizeDate(at) || !normalizeDate(today)) return -1;
+  return Math.max(0, voidKeepDays(keepDays) - daysBetween(at, today));
+}
+
+/** 已作廢且保留期滿，可以永久刪除。沒有作廢時間的舊資料不刪（交給 Super 手動處理）。 */
+function isVoidPurgeDue(loan, today, keepDays) {
+  return voidDaysLeft(loan, today, keepDays) === 0;
+}
+
+/**
+ * 重新申請的預設日期：原本的借出日還沒過就照舊；過了就從今天起、維持原本天數（最長 LOAN_MAX_DAYS）。
+ * 回傳 { from, to }。
+ */
+function reapplyDates(loan, today) {
+  const from = normalizeDate(loan['預計借出日']);
+  const to = normalizeDate(loan['預計歸還日']);
+  if (from && to && from >= today) return { from: from, to: to };
+  let days = from && to ? daysBetween(from, to) : 7;
+  if (!(days > 0)) days = 7;
+  if (days > LOAN_MAX_DAYS) days = LOAN_MAX_DAYS;
+  const d = new Date(Date.parse(today + 'T00:00:00Z') + days * 86400000);
+  return { from: today, to: d.toISOString().slice(0, 10) };
+}
+
+/**
+ * 重新申請時重新配物品。details：原借用明細（資產鍵、名稱）；items：系所物品列；reserved：{ 物品ID: 單號 }（已被占用）。
+ * 原本那件還能借就用原本的，否則找同名稱＋規格、可借、沒被占用的其他件（依系所編號）。
+ * 回傳 { picked: [物品列], missing: [{ name, spec, count }] }。
+ */
+function reallocateItems(details, items, reserved) {
+  const byId = {};
+  (items || []).forEach(function (r) { byId[r['物品ID']] = r; });
+  const used = {};
+  const free = function (r) { return r && isLendable(r) && !reserved[r['物品ID']] && !used[r['物品ID']]; };
+  const picked = [];
+  const missing = [];
+  const wants = (details || []).map(function (d) {
+    const orig = byId[d['資產鍵']];
+    return { d: d, orig: orig, name: orig ? orig['名稱'] : d['名稱'], spec: orig ? (orig['規格'] || '') : '' };
+  });
+  // 先保留原本那幾件，免得被前面的同款搶走
+  wants.forEach(function (w) {
+    if (free(w.orig)) { used[w.orig['物品ID']] = true; w.got = w.orig; }
+  });
+  wants.forEach(function (w) {
+    if (!w.got) {
+      const alt = (items || []).filter(function (r) {
+        return r['名稱'] === w.name && (r['規格'] || '') === w.spec && free(r);
+      }).sort(function (a, b) { return compareItemCodes(a['系所編號'], b['系所編號']); })[0];
+      if (alt) { used[alt['物品ID']] = true; w.got = alt; }
+    }
+    if (w.got) { picked.push(w.got); return; }
+    const m = missing.find(function (x) { return x.name === w.name && x.spec === w.spec; });
+    if (m) m.count++;
+    else missing.push({ name: w.name, spec: w.spec, count: 1 });
+  });
+  return { picked: picked, missing: missing };
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
     isLoanOverdue, loanReminders,
     SLIP_INLINE_MAX, SLIP_ROWS_PER_PAGE, loanItemSummary, loanSlipPages,
+    VOID_REASONS, VOID_REASON_EXPIRED, VOID_KEEP_DAYS, voidKeepDays, voidReasonError, voidDaysLeft, isVoidPurgeDue, reapplyDates, reallocateItems,
     RETURN_MIN_PHOTOS, RETURN_CONDITIONS, RETURN_CASE_TYPES, returnErrors, statusAfterReturn,
     CHECKOUT_MIN_PHOTOS, checkoutErrors,
     loanNotifyRecipients, loanMailContent,

@@ -38,6 +38,8 @@ var PERMISSIONS = {
   'case.open': [ROLE_ADMIN, ROLE_SUPER],
   'user.manage': [ROLE_ADMIN, ROLE_SUPER],
   'case.close': [ROLE_SUPER],
+  // 回收區的借用單立即永久刪除（作廢、重新申請用 loan.manage）
+  'loan.purge': [ROLE_SUPER],
   'admin.manage': [ROLE_SUPER],
   'log.view': [ROLE_SUPER],
   'system.manage': [ROLE_SUPER],

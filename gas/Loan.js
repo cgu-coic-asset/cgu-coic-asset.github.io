@@ -53,19 +53,31 @@ function loanApply_(payload, actor) {
     return r;
   });
 
+  return createLoans_(v.data, picked, actor, {});
+}
+
+/**
+ * 建立借用單（申請與重新申請共用）：依保管單位拆單、寫借用單與明細、LOG、通知經管人。
+ * data：整理過的申請欄位；picked：物品列；opts.logAfter：LOG 額外欄位（例：由哪張單重新申請）。
+ * 單號另記在指令碼屬性 LAST_LOAN_ID，刪除過的單號不會再發出。
+ */
+function createLoans_(data, picked, actor, opts) {
+  const v = { data: data };
   const units = loadUnits_();
   const groups = splitByUnit(picked, defaultUnit_(units));
   const nowText = now_();
   const date = Utilities.formatDate(new Date(), TZ, 'yyyyMMdd');
   const sh = loanSheet_();
   const dsh = loanDetailSheet_();
-  const ids = readRows_(sh).map(function (r) { return r['借用單號']; });
+  const props = PropertiesService.getScriptProperties();
+  const ids = readRows_(sh).map(function (r) { return r['借用單號']; }).concat([props.getProperty('LAST_LOAN_ID') || '']);
   const who = actor.email || '訪客';
   let groupId = '';
   const created = groups.map(function (g) {
     const id = nextLoanId(ids, date);
     ids.push(id);
     if (!groupId) groupId = id;
+    props.setProperty('LAST_LOAN_ID', id);
     const unit = findUnit(units, g.unit);
     const loan = stampNew(Object.assign({}, v.data, {
       '借用單號': id, '狀態': LOAN_APPLIED, '申請時間': nowText, '結案時間': '', '已遮蔽': '',
@@ -89,7 +101,7 @@ function loanApply_(payload, actor) {
       借用人: v.data['借用人姓名'], 保管單位: c.loan['保管單位'], 件數: c.details.length,
       物品: c.details.map(function (d) { return d['系所內部編號'] || d['資產鍵']; }).join('、'),
       同次申請: allIds.length > 1 ? allIds.join('、') : '',
-    }, '', '網頁');
+    }, opts.logAfter || '', '網頁');
     notifyNewLoan_(c.loan, c.details, c.items);
   });
   const loans = created.map(function (c) { return Object.assign(loanForApplicant(c.loan, c.details), { group: allIds }); });
@@ -151,7 +163,7 @@ function voidExpiredLoans_(actor) {
   const ids = expired.map(function (l) { return l['借用單號']; });
   const logs = [];
   expired.forEach(function (l) {
-    const r = applyChanges(l, { '狀態': LOAN_VOID, '結案時間': nowText }, ['狀態', '結案時間'], actor.email || '系統排程', nowText);
+    const r = applyChanges(l, { '狀態': LOAN_VOID, '結案時間': nowText, '作廢原因': VOID_REASON_EXPIRED }, ['狀態', '結案時間', '作廢原因'], actor.email || '系統排程', nowText);
     Object.assign(l, r.row);
     logs.push({ action: '借用申請作廢', objectType: '借用單', key: l['借用單號'], before: r.before, after: r.after });
   });
@@ -169,12 +181,13 @@ function voidExpiredLoans_(actor) {
   return ids;
 }
 
-/** 每日排程（installTriggers 安裝）：作廢逾期申請。 */
+/** 每日排程（installTriggers 安裝）：作廢逾期申請、刪除回收區保留期滿的單。 */
 function dailyLoanCleanup() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(60000)) return;
   try {
     voidExpiredLoans_(SYSTEM_ACTOR_);
+    purgeExpiredVoids_(SYSTEM_ACTOR_);
   } finally {
     lock.releaseLock();
   }
@@ -219,7 +232,7 @@ function loanList_() {
       .map(function (d) { return { code: d['系所內部編號'] || d['資產鍵'], name: d['名稱'], status: d['狀態'] }; });
     return o;
   }).reverse();
-  return { loans: loans, unit: setting_('單位名稱') };
+  return { loans: loans, unit: setting_('單位名稱'), keepDays: voidKeepDays(setting_('作廢保留天數')) };
 }
 
 function findLoan_(id) {
@@ -259,7 +272,8 @@ function loanGet_(payload) {
     }
     return o;
   });
-  return { loan: publicRow_(loan), details: details, unit: setting_('單位名稱'), units: units, group: loanGroupIds_(loan) };
+  return { loan: publicRow_(loan), details: details, unit: setting_('單位名稱'), units: units, group: loanGroupIds_(loan),
+    keepDays: voidKeepDays(setting_('作廢保留天數')) };
 }
 
 /** 換件只能換同一保管單位的物品（舊單沒有保管單位就不限制）。回傳 function(物品列) → 布林。 */
@@ -506,4 +520,98 @@ function itemLoanInfo_() {
     out[d['資產鍵']] = { id: l['借用單號'], due: l['預計歸還日'], overdue: isLoanOverdue(l, today) };
   });
   return out;
+}
+
+// ---------- 作廢、回收區、重新申請 ----------
+
+/** 手動作廢申請中的單：物品馬上回到可借清單；單進回收區（已作廢），保留期滿由排程刪除。payload：{ id, reason, note }。 */
+function loanVoid_(payload, actor) {
+  const err = voidReasonError(payload.reason, payload.note);
+  if (err) throw new AppError('BAD_REQUEST', err);
+  const sh = loanSheet_();
+  const loans = readRows_(sh);
+  const loan = loans.find(function (r) { return r['借用單號'] === String(payload.id || '').trim().toUpperCase(); });
+  if (!loan) throw new AppError('NOT_FOUND', '找不到借用單 ' + payload.id);
+  if (loan['狀態'] !== LOAN_APPLIED) {
+    throw new AppError('BAD_REQUEST', loan['狀態'] === LOAN_OUT ? '借出中的單不能作廢，請走歸還；遺失請登記異常案件' : '只有申請中的單可以作廢');
+  }
+  const nowText = now_();
+  const reason = payload.reason + (String(payload.note || '').trim() ? '：' + String(payload.note).trim().slice(0, 200) : '');
+  const r = applyChanges(loan, { '狀態': LOAN_VOID, '結案時間': nowText, '作廢原因': reason }, ['狀態', '結案時間', '作廢原因'], actor.email, nowText);
+  writeRow_(sh, loan._row, r.row);
+  const dsh = loanDetailSheet_();
+  readRows_(dsh).forEach(function (d) {
+    if (d['借用單號'] !== loan['借用單號'] || d['狀態'] !== DETAIL_APPLIED) return;
+    writeRow_(dsh, d._row, applyChanges(d, { '狀態': DETAIL_VOID }, ['狀態'], actor.email, nowText).row);
+  });
+  writeLog_(actor, '借用申請作廢', '借用單', loan['借用單號'], r.before, r.after, reason, '網頁');
+  return { id: loan['借用單號'], keepDays: voidKeepDays(setting_('作廢保留天數')) };
+}
+
+/** 永久刪除一張已作廢的單：借用單、明細兩分頁的列，以及上傳過的簽核單檔（移到雲端垃圾桶）。LOG 只留單號與件數，不留個資。 */
+function purgeLoan_(loan, actor, action, reason, source, extra) {
+  const id = loan['借用單號'];
+  const dsh = loanDetailSheet_();
+  const details = readRows_(dsh).filter(function (d) { return d['借用單號'] === id; });
+  String(loan['簽核單'] || '').split(',').filter(Boolean).forEach(function (fid) {
+    try { DriveApp.getFileById(fid).setTrashed(true); } catch (e) { /* 檔案已不在 */ }
+  });
+  details.map(function (d) { return d._row; }).sort(function (a, b) { return b - a; }).forEach(function (row) { dsh.deleteRow(row); });
+  loanSheet_().deleteRow(loan._row);
+  writeLog_(actor, action, '借用單', id, { 狀態: loan['狀態'], 作廢原因: loan['作廢原因'] || '', 作廢時間: loan['結案時間'] || '' },
+    Object.assign({ 件數: details.length, 物品: details.map(function (d) { return d['系所內部編號'] || d['資產鍵']; }).join('、') }, extra || {}),
+    reason, source);
+}
+
+/** 回收區保留期滿的單永久刪除（每日排程）。一次刪一張重讀一次，列號才不會錯。 */
+function purgeExpiredVoids_(actor) {
+  const keep = setting_('作廢保留天數');
+  const today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  const done = [];
+  for (let guard = 0; guard < 200; guard++) {
+    const due = readRows_(loanSheet_()).find(function (l) { return isVoidPurgeDue(l, today, keep); });
+    if (!due) break;
+    purgeLoan_(due, actor, '借用單永久刪除', '回收區保留 ' + voidKeepDays(keep) + ' 天期滿', '排程');
+    done.push(due['借用單號']);
+  }
+  return done;
+}
+
+function findVoidLoan_(id) {
+  const loan = findLoan_(id);
+  if (loan['狀態'] !== LOAN_VOID) throw new AppError('BAD_REQUEST', '只有回收區（已作廢）的單可以這樣處理');
+  return loan;
+}
+
+/** Super 立即永久刪除回收區的單（例：測試單）。 */
+function loanPurge_(payload, actor) {
+  const loan = findVoidLoan_(payload.id);
+  purgeLoan_(loan, actor, '借用單永久刪除', 'Super 手動刪除', '網頁');
+  return { id: loan['借用單號'] };
+}
+
+/**
+ * 從回收區重新申請：沿用借用人資料，物品重新配（原件優先、同款替代），產生新單號、重新計算申請期限；成功後舊單永久刪除。
+ * payload：{ id, from, to, partial }。數量不夠且沒有 partial 時不寫入，回傳 { needConfirm, missing, available }。
+ */
+function loanReapply_(payload, actor) {
+  const old = findVoidLoan_(payload.id);
+  if (old['已遮蔽']) throw new AppError('BAD_REQUEST', '這張單的個資已遮蔽，不能重新申請');
+  const id = old['借用單號'];
+  const today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  const details = readRows_(loanDetailSheet_()).filter(function (d) { return d['借用單號'] === id && d['類型'] === 'ITEM'; });
+  if (!details.length) throw new AppError('BAD_REQUEST', '這張單沒有物品，無法重新申請');
+  const alloc = reallocateItems(details, readRows_(itemSheet_()), reservedItems_());
+  if (!alloc.picked.length) throw new AppError('BAD_REQUEST', '同款物品目前都不能借，無法重新申請');
+  if (alloc.missing.length && !payload.partial) return { needConfirm: true, missing: alloc.missing, available: alloc.picked.length, total: details.length };
+
+  const input = { items: alloc.picked.map(function (r) { return r['物品ID']; }), '預計借出日': payload.from, '預計歸還日': payload.to };
+  LOAN_APPLICANT_FIELDS.forEach(function (f) { if (f.name !== '預計借出日' && f.name !== '預計歸還日') input[f.name] = old[f.name] || ''; });
+  const v = validateLoanRequest(input, today);
+  if (!v.ok) throw new AppError('BAD_REQUEST', v.errors.join('；'), { errors: v.errors });
+  const res = createLoans_(v.data, alloc.picked, actor, { logAfter: '由 ' + id + ' 重新申請' });
+  const newIds = res.loans.map(function (l) { return l['借用單號']; });
+  purgeLoan_(findLoan_(id), actor, '借用單重新申請', '重新申請為 ' + newIds.join('、'), '網頁',
+    { 新單號: newIds.join('、'), 缺少: alloc.missing.map(function (m) { return m.name + (m.spec ? '（' + m.spec + '）' : '') + ' ' + m.count; }).join('、') });
+  return Object.assign(res, { from: id, missing: alloc.missing });
 }

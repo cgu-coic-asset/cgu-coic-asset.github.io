@@ -1979,7 +1979,80 @@ function closeCaseDialog(c, done) {
 
 // ----- 借用管理（借用 A）-----
 
-const LOAN_TABS = [['申請中', [LOAN_APPLIED]], ['借出中', [LOAN_OUT]], ['已結束', [LOAN_RETURNED, LOAN_VOID]]];
+/** 單張借用單的作廢、重新申請、立即刪除按鈕。 */
+function bindLoanAdmin(view, data) {
+  const l = data.loan;
+  const id = l['借用單號'];
+  const dlg = $('#dialog');
+  const form = $('#dialogForm');
+  const reload = () => viewLoan(view, [id]);
+  if ($('#lnVoid')) $('#lnVoid').onclick = () => {
+    form.innerHTML = '<h2>作廢 ' + esc(id) + '</h2><p class="meta">物品會馬上回到可借清單。這張單進回收區，' + data.keepDays + ' 天內可以重新申請，之後永久刪除。</p>' +
+      '<label for="vReason">原因</label><select id="vReason"><option value="">請選擇</option>' + VOID_REASONS.map((r) => '<option>' + r + '</option>').join('') + '</select>' +
+      '<label for="vNote">說明（原因選「其他」時必填）</label><input id="vNote" maxlength="200">' +
+      '<div id="vErr" class="meta" style="color:var(--bad);margin-top:6px"></div>' +
+      '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button type="button" class="danger" id="vGo">作廢</button></div>';
+    dlg.showModal();
+    $('#vGo').onclick = async (ev) => {
+      const err = voidReasonError($('#vReason').value, $('#vNote').value);
+      if (err) { $('#vErr').textContent = err; return; }
+      ev.target.disabled = true;
+      try {
+        await api('loan.void', { id, reason: $('#vReason').value, note: $('#vNote').value });
+        dlg.close();
+        toast('已作廢，物品已回到可借清單');
+        reload();
+      } catch (e) { ev.target.disabled = false; $('#vErr').textContent = e.message; }
+    };
+  };
+  if ($('#lnPurge')) $('#lnPurge').onclick = () => {
+    form.innerHTML = '<h2>永久刪除 ' + esc(id) + '</h2><p class="meta">借用單、明細與上傳過的簽核單都會刪除，不能復原（操作紀錄只留單號與件數）。</p>' +
+      '<label for="pConfirm">輸入單號 ' + esc(id) + ' 確認</label><input id="pConfirm" autocomplete="off" autocapitalize="characters">' +
+      '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button type="button" class="danger" id="pGo">永久刪除</button></div>';
+    dlg.showModal();
+    $('#pGo').onclick = async (ev) => {
+      if ($('#pConfirm').value.trim().toUpperCase() !== id) { toast('單號不符', true); return; }
+      ev.target.disabled = true;
+      try {
+        await api('loan.purge', { id });
+        dlg.close();
+        toast('已永久刪除');
+        location.hash = '#/loans';
+      } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+    };
+  };
+  if ($('#lnReapply')) $('#lnReapply').onclick = () => {
+    const d = reapplyDates(l, taipeiToday());
+    form.innerHTML = '<h2>重新申請 ' + esc(id) + '</h2><p class="meta">借用人 ' + esc(l['借用人姓名']) + '（' + esc(l['學號或職號']) + '），共 ' +
+      data.details.length + ' 件。借用人資料沿用；物品由系統重新配，產生新單號並重新計算申請期限。</p>' +
+      '<div class="row"><label class="grow1">預計借出日<input id="raFrom" type="date" min="' + taipeiToday() + '" value="' + d.from + '"></label>' +
+      '<label class="grow1">預計歸還日<input id="raTo" type="date" min="' + taipeiToday() + '" value="' + d.to + '"></label></div>' +
+      '<div id="raMsg" class="meta" style="margin-top:6px"></div>' +
+      '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button type="button" class="primary" id="raGo">重新申請</button></div>';
+    dlg.showModal();
+    let partial = false;
+    $('#raGo').onclick = async (ev) => {
+      ev.target.disabled = true;
+      try {
+        const r = await api('loan.reapply', { id, from: $('#raFrom').value, to: $('#raTo').value, partial });
+        if (r.needConfirm) {
+          partial = true;
+          $('#raMsg').innerHTML = '<strong style="color:var(--bad)">同款可借的不夠：</strong>' + r.missing.map((m) => esc(m.name + (m.spec ? '（' + m.spec + '）' : '')) + ' 少 ' + m.count + ' 件').join('、') +
+            '。<br>目前可配 ' + r.available + '／' + r.total + ' 件，要用這些件數申請嗎？再按一次「重新申請」確定。';
+          ev.target.textContent = '用 ' + r.available + ' 件重新申請';
+          ev.target.disabled = false;
+          return;
+        }
+        dlg.close();
+        toast('已重新申請為 ' + r.loans.map((x) => x['借用單號']).join('、') + (r.missing.length ? '（部分物品不足）' : ''));
+        renderLoanSlip(view, r, false, '#/loans/' + encodeURIComponent(r.loans[0]['借用單號']), '開啟新借用單');
+      } catch (e) { ev.target.disabled = false; $('#raMsg').textContent = e.message; }
+    };
+  };
+}
+
+const LOAN_TABS = [['申請中', [LOAN_APPLIED]], ['借出中', [LOAN_OUT]], ['已歸還', [LOAN_RETURNED]], ['回收區', [LOAN_VOID]]];
+const taipeiToday = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
 
 async function viewLoans(view) {
   view.innerHTML = '<h1>借用</h1><p class="muted">載入中…</p>';
@@ -1999,12 +2072,22 @@ async function viewLoans(view) {
     });
     $('#loList').innerHTML = '<div class="card"><ul class="list">' + (list.map((l) => '<li><a href="#/loans/' + encodeURIComponent(l['借用單號']) + '" style="color:inherit;text-decoration:none">' +
       '<div class="row spread"><strong>' + esc(l['借用單號']) + ' ' + esc(l['借用人姓名']) + '</strong><span class="chip">' + esc(l['狀態']) + '</span></div>' +
+      (l['狀態'] === LOAN_VOID ? '<div class="meta">' + esc(l['作廢原因'] || VOID_REASON_EXPIRED) + '｜' + voidLeftText(l, data.keepDays) + '</div>' : '') +
       '<div class="meta">' + esc(l['系所單位']) + '｜' + esc(l['預計借出日']) + ' ～ ' + esc(l['預計歸還日']) + '｜申請 ' + esc(String(l['申請時間']).slice(0, 16)) + '</div>' +
       '<div class="codes" style="margin-top:4px">' + l.items.map((i) => '<span class="chip">' + esc(i.code) + '</span>').join('') + '</div></a></li>').join('') ||
       '<li class="muted">沒有借用單</li>') + '</ul></div>';
   };
   $('#loQ').oninput = draw;
   draw();
+  if (LOAN_TABS[tab][1][0] === LOAN_VOID) {
+    $('#loList').insertAdjacentHTML('beforebegin', '<p class="meta muted">作廢的單（手動作廢、申請中超過期限自動作廢）放在這裡，' + data.keepDays +
+      ' 天後永久刪除；期間可以打開單子「重新申請」，不用重填借用人資料。</p>');
+  }
+}
+
+function voidLeftText(l, keepDays) {
+  const left = voidDaysLeft(l, taipeiToday(), keepDays);
+  return left < 0 ? '沒有作廢時間，不會自動刪除' : left === 0 ? '今天會永久刪除' : '剩 ' + left + ' 天永久刪除';
 }
 
 async function viewLoanPrint(view, params) {
@@ -2031,6 +2114,11 @@ async function viewLoan(view, params) {
 }
 
 function renderLoan(view, data) {
+  renderLoanBody(view, data);
+  bindLoanAdmin(view, data);
+}
+
+function renderLoanBody(view, data) {
   const l = data.loan;
   const id = l['借用單號'];
   const applying = l['狀態'] === LOAN_APPLIED;
@@ -2053,7 +2141,13 @@ function renderLoan(view, data) {
     kv('保管單位', l['保管單位'] ? unitLabel(data.units, l['保管單位']) + (l['需主管簽核'] === '是' ? '（需主管簽核：' + supervisorTitle(findUnit(data.units, l['保管單位'])).zh.replace('保管單位主管：', '') + '）' : '（不需主管簽核）') : '') +
     ((data.group || []).length > 1 ? '<tr><th>同次申請</th><td>' + data.group.map((g) => g === id ? esc(g) : '<a href="#/loans/' + encodeURIComponent(g) + '">' + esc(g) + '</a>').join('、') + '</td></tr>' : '') +
     kv('預計期間', l['預計借出日'] + ' ～ ' + l['預計歸還日']) + kv('申請時間', l['申請時間']) + kv('借出時間', l['借出時間']) + kv('結案時間', l['結案時間']) + kv('備註', l['備註']) +
-    '</table><div class="row" style="margin-top:8px"><a class="btn" href="#/loans/' + encodeURIComponent(id) + '/print">列印借用單</a></div></div>';
+    kv('作廢原因', l['狀態'] === LOAN_VOID ? l['作廢原因'] || VOID_REASON_EXPIRED : '') +
+    '</table><div class="row" style="margin-top:8px"><a class="btn" href="#/loans/' + encodeURIComponent(id) + '/print">列印借用單</a>' +
+    (applying ? '<button type="button" class="danger" id="lnVoid">作廢</button>' : '') + '</div></div>' +
+    (l['狀態'] === LOAN_VOID ? '<div class="card"><h2>回收區</h2><p class="meta">這張單已作廢，物品已回到可借清單。' + esc(voidLeftText(l, data.keepDays)) +
+      '。要恢復請按「重新申請」：沿用借用人資料，物品重新配（原本那件還能借就用原本的，否則換同款），產生新單號，這張隨即刪除。</p>' +
+      '<div class="row"><button type="button" class="primary" id="lnReapply">重新申請</button>' +
+      (can(state.me.role, 'loan.purge') ? '<button type="button" class="danger" id="lnPurge">立即永久刪除</button>' : '') + '</div></div>' : '');
 
   if (!applying) {
     const rows = data.details.map((d) => '<li><div class="row spread"><strong><span class="code">' + esc(d['系所內部編號'] || d['資產鍵']) + '</span> ' + esc(d['名稱']) + '</strong>' +

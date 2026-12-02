@@ -149,3 +149,34 @@ test('借用單分頁：少量印在第 1 頁，多的每頁 15 件', () => {
   assert.deepStrictEqual(p.pages.map((x) => x.length), [15, 15, 1]);
   assert.strictEqual(p.pages[2][0].no, 31);
 });
+
+test('作廢原因與回收區天數', () => {
+  assert.strictEqual(L.voidReasonError('測試', ''), '');
+  assert.ok(L.voidReasonError('', ''));
+  assert.ok(L.voidReasonError('其他', ' '));
+  assert.strictEqual(L.voidKeepDays(''), 30);
+  const v = { '狀態': '已作廢', '結案時間': '2026-12-01 10:00:00' };
+  assert.strictEqual(L.voidDaysLeft(v, '2026-12-02', '30'), 29);
+  assert.strictEqual(L.isVoidPurgeDue(v, '2026-12-30', '30'), false);
+  assert.strictEqual(L.isVoidPurgeDue(v, '2026-12-31', '30'), true);
+  assert.strictEqual(L.voidDaysLeft({ '狀態': '申請中' }, '2026-12-02', '30'), -1);
+  assert.strictEqual(L.isVoidPurgeDue({ '狀態': '已作廢', '結案時間': '' }, '2027-12-02', '30'), false);
+});
+
+test('重新申請日期：借出日過了就從今天起維持天數', () => {
+  assert.deepStrictEqual(L.reapplyDates({ '預計借出日': '2026-12-05', '預計歸還日': '2026-12-12' }, '2026-12-02'), { from: '2026-12-05', to: '2026-12-12' });
+  assert.deepStrictEqual(L.reapplyDates({ '預計借出日': '2026-11-20', '預計歸還日': '2026-11-27' }, '2026-12-02'), { from: '2026-12-02', to: '2026-12-09' });
+});
+
+test('重新申請配物品：原件優先、同款替代、不夠列缺少', () => {
+  const it = (id, code, name, spec, st, open) => ({ '物品ID': id, '系所編號': code, '名稱': name, '規格': spec, '狀態': st || '在庫', '開放借用': open || '是' });
+  const items = [
+    it('I1', 'CB-001', 'Chromebook', 'CX1500', '借出'), it('I2', 'CB-002', 'Chromebook', 'CX1500'), it('I3', 'CB-003', 'Chromebook', 'CX1500'),
+    it('I4', 'CB-004', 'Chromebook', 'CX1500'), it('I5', 'HDMI-001', 'HDMI 線', ''), it('I6', 'HDMI-002', 'HDMI 線', ''),
+  ];
+  const details = [{ '資產鍵': 'I1', '名稱': 'Chromebook' }, { '資產鍵': 'I3', '名稱': 'Chromebook' }, { '資產鍵': 'I5', '名稱': 'HDMI 線' }, { '資產鍵': 'I6', '名稱': 'HDMI 線' }];
+  // I1 借出中、I2 被別人申請 → I1 換 I4；I3 原件；I6 被占用且沒有其他 HDMI → 缺 1
+  const r = L.reallocateItems(details, items, { I2: 'L20261202-05', I6: 'L20261202-05' });
+  assert.deepStrictEqual(r.picked.map((x) => x['物品ID']), ['I4', 'I3', 'I5']);
+  assert.deepStrictEqual(r.missing, [{ name: 'HDMI 線', spec: '', count: 1 }]);
+});
