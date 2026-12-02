@@ -37,6 +37,19 @@ const EN = {
   '送出後會產生借用單號，請印出（或存 PDF），找指導教授與保管單位主管簽名後帶到系辦。物品屬於不同保管單位時會分成幾張，每張各找一位主管簽。資料只用於本次借用管理。':
     'After submitting you get a loan number. Print the form (or save as PDF), have it signed by your advisor and the head of the custodial unit, then bring it to the department office. Items from different units are split into separate forms, each signed by that unit’s head. Your data is used only to manage this loan.',
   送出申請: 'Submit', 網站: 'Website',
+  // 續借
+  '上傳中…': 'Uploading…',
+  續借: 'Extension', 借用單號: 'Loan No.', 應還日期: 'Due date', 有人候補: 'Someone waiting', 這張借用證明已失效: 'This certificate is no longer valid',
+  '已續借，目前有效的是 {0}，請以新的借用證明為準。': 'The loan has been extended. The valid certificate is {0}.',
+  '已續借 {0} 次（上限 {1} 次）': 'Extended {0} time(s) (limit {1})', 續借申請等系辦確認: 'Extension request awaiting office confirmation', 續借至: 'Extend to', 申請編號: 'Request No.',
+  '請列印續借申請單（L06），找指導教授簽名後交到系辦；系辦確認後會印新的借用證明。': 'Print the extension request (L06), have your advisor sign it and bring it to the office. A new loan certificate will be issued after confirmation.',
+  '列印續借申請單 L06': 'Print extension request L06', 目前不能線上續借: 'Online extension is not available', '每次最長 {0} 個月，最晚 {1}。': 'Up to {0} months each time; latest {1}.',
+  '已超過續借上限，這次需要保管單位主管簽名。': 'The extension limit is exceeded; the head of unit must also sign this time.', 續借原因: 'Reason for extension',
+  '現況照片（{0}～{1} 張，拍設備全貌與配件）': 'Current photos ({0}–{1}, the whole item and accessories)', 拍照或選照片: 'Take or choose a photo', 送出續借申請: 'Submit extension request',
+  '已上傳 {0} 張': '{0} uploaded', '現況照片最多 {0} 張': 'At most {0} photos', '已送出續借申請。': 'Extension request submitted.', 申請續借: 'Request extension',
+  只有借出中的單可以續借: 'Only loans currently out can be extended', '已經逾期，不能線上續借，請洽系辦': 'The loan is overdue and cannot be extended online. Please contact the office.',
+  已經有一筆續借申請等系辦確認: 'An extension request is already awaiting confirmation', '有人在候補同款設備，不能續借，請到期歸還': 'Someone is waiting for the same item, so it cannot be extended. Please return it by the due date.',
+  請填續借到哪一天: 'Please choose the new due date', 續借日期要晚於原應還日: 'The new date must be after the current due date', 請填續借原因: 'Please enter a reason',
   // 候補
   '登記候補': 'Join waitlist', '{0} 人候補中': '{0} waiting', '需要幾件': 'How many',
   '這款目前都借出或已有人申請。登記後，有可借的會依登記先後寄信通知您，再到網站申請（先申請先借）。':
@@ -82,6 +95,9 @@ const EN = {
 
 /** 有變數的訊息（後端或 shared 檢查產生）：中文樣式 → 英文。 */
 const EN_PATTERNS = [
+  [/^每次續借最長 (\d+) 個月（最晚 (.+)）$/, (m) => 'Each extension is at most ' + m[1] + ' months (latest ' + m[2] + ')'],
+  [/^請上傳 (\d+)～(\d+) 張現況照片$/, (m) => 'Please upload ' + m[1] + '–' + m[2] + ' current photos'],
+  [/^現況照片最多 (\d+) 張$/, (m) => 'At most ' + m[1] + ' photos'],
   [/^同一支手機最多同時候補 (\d+) 款$/, (m) => 'One mobile number can wait for at most ' + m[1] + ' items at a time'],
   [/^請填寫(.+)$/, (m) => 'Please enter ' + (EN[m[1]] || m[1])],
   [/^借用最多 (\d+) 天$/, (m) => 'Loans are limited to ' + m[1] + ' days'],

@@ -49,6 +49,14 @@ function actions_() {
     // 作廢（申請中 → 回收區）、從回收區重新申請、Super 立即永久刪除
     'loan.void': { perm: 'loan.manage', write: true, handler: loanVoid_ },
     'loan.approve': { perm: 'loan.manage', write: true, handler: loanApprove_ },
+    // 續借：借用人以單號＋手機申請；管理者上傳 L06、核准或退回
+    'renew.info': { perm: 'loan.apply', handler: renewInfo_ },
+    'renew.photo': { perm: 'loan.apply', write: true, handler: renewPhoto_ },
+    'renew.request': { perm: 'loan.apply', write: true, handler: renewRequest_ },
+    'renew.file': { perm: 'loan.manage', handler: renewFile_ },
+    'renew.uploadL06': { perm: 'loan.manage', write: true, handler: renewUploadL06_ },
+    'renew.approve': { perm: 'loan.manage', write: true, handler: renewApprove_ },
+    'renew.reject': { perm: 'loan.manage', write: true, handler: renewReject_ },
     // 候補：訪客登記；管理者查看、取消、手動檢查（平常歸還、作廢、每日排程會自動檢查並寄信）
     'wait.add': { perm: 'loan.apply', write: true, handler: waitAdd_ },
     'wait.list': { perm: 'loan.manage', handler: waitList_ },

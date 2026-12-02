@@ -66,7 +66,7 @@ class ApiError extends Error {
 }
 
 /** 只讀取的動作；其他動作（寫入）送出前清掉畫面快取。 */
-const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
+const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'renew.info', 'renew.file', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
   'asset.list', 'asset.get', 'photo.list', 'photo.get', 'fixed.records', 'managed.overview', 'selfcheck.data', 'loan.list', 'loan.get',
   'loan.reminders', 'loan.lookup', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
   'system.status', 'system.alerts', 'handover.status', 'handover.preview', 'handover.download', 'import.current']);
@@ -311,7 +311,7 @@ function routeFromQr() {
   const loan = parseQrText(location.search);
   if (loan && (loan.type === 'LOAN' || loan.type === 'TEMP')) {
     state.lookupId = loan.key;
-    history.replaceState(null, '', location.pathname + (loan.type === 'TEMP' ? '#/temp/' : '#/loans/') + encodeURIComponent(loan.key));
+    history.replaceState(null, '', location.pathname + (loan.type === 'TEMP' ? '#/temp/' : '#/renew/') + encodeURIComponent(loan.key));
     return;
   }
   const m = location.search.match(/^\?([FCI])(.+)$/);
@@ -327,6 +327,7 @@ const routes = [
   { re: /^#\/apply$/, view: viewApply },
   { re: /^#\/loan$/, view: viewLoanLookup },
   { re: /^#\/wait$/, view: viewWaitForm },
+  { re: /^#\/renew\/([^/]+)$/, view: viewRenew },
   { re: /^#\/waitlist$/, view: viewWaitlist, perm: 'loan.manage' },
   { re: /^#\/inventory$/, view: viewInventory, perm: 'inventory.record' },
   { re: /^#\/inventory\/([^/]+)$/, view: viewBatch, perm: 'inventory.record' },
@@ -347,6 +348,7 @@ const routes = [
   { re: /^#\/loans\/([^/]+)$/, view: viewLoan, perm: 'loan.manage' },
   { re: /^#\/loans\/([^/]+)\/print$/, view: viewLoanPrint, perm: 'loan.manage' },
   { re: /^#\/loans\/([^/]+)\/l05$/, view: viewLoanL05, perm: 'loan.manage' },
+  { re: /^#\/loans\/([^/]+)\/l06$/, view: viewLoanL06, perm: 'loan.manage' },
   { re: /^#\/admins$/, view: viewAdmins, perm: 'user.manage' },
   { re: /^#\/mine$/, view: viewMine, perm: 'self.view' },
   { re: /^#\/import$/, view: viewImport, perm: 'asset.import' },
@@ -442,7 +444,7 @@ function tabItems() {
     return [
       { href: '#/', label: '首頁', icon: 'home', match: /^#?\/?$/ },
       { href: '#/scan', label: '掃描', icon: 'scan', match: /^#\/scan/, scan: true },
-      { href: '#/public', label: '可借設備', icon: 'box', match: /^#\/(public|apply|loan|wait)\b/ },
+      { href: '#/public', label: '可借設備', icon: 'box', match: /^#\/(public|apply|loan|wait|renew)\b/ },
     ];
   }
   return [];
@@ -531,14 +533,16 @@ async function loadReminders() {
   } else if (k) k.remove(); // 舊版後端沒有統計
   const box = $('#reminders');
   const pending = (r.pending || []).filter((x) => !x.signLate); // 補簽逾期的已列在逾期
-  if (box && !r.stale.length && !r.overdue.length && !pending.length) box.innerHTML = '';
-  if (!box || (!r.stale.length && !r.overdue.length && !pending.length)) return;
+  const renewing = (r.renewals || []).length;
+  if (box && !r.stale.length && !r.overdue.length && !pending.length && !renewing) box.innerHTML = '';
+  if (!box || (!r.stale.length && !r.overdue.length && !pending.length && !renewing)) return;
   const item = (x, text) => '<li><a href="#/loans/' + encodeURIComponent(x.id) + '"><strong>' + esc(x.id) + ' ' + esc(x.name) + '</strong></a>' +
     '<div class="meta">' + text + '｜' + esc(x.phone) + '</div></li>';
   box.innerHTML = '<h3 class="sec">待處理</h3><div class="card"><ul class="list">' +
     r.overdue.map((x) => item(x, x.signLate ? '<span class="chip bad">補簽逾期 ' + x.days + ' 天</span> 補簽期限 ' + esc(x.signBy)
       : '<span class="chip bad">逾期 ' + x.days + ' 天</span> 預計歸還 ' + esc(x.due))).join('') +
     pending.map((x) => item(x, '<span class="chip warn">待補簽核</span> 期限 ' + esc(x.signBy) + '（剩 ' + x.days + ' 天）')).join('') +
+    (r.renewals || []).map((x) => item(x, '<span class="chip warn">續借申請待確認</span> ' + esc(x.req))).join('') +
     r.stale.map((x) => item(x, '<span class="chip warn">申請中 ' + x.days + ' 天</span> 預計借出 ' + esc(x.from))).join('') + '</ul></div>';
 }
 
@@ -705,7 +709,14 @@ function viewLoanLookup(view) {
   $('#lkForm').onsubmit = async (ev) => {
     ev.preventDefault();
     try {
-      renderLoanSlip(view, await api('loan.lookup', { id: $('#lkId').value, phone: $('#lkPhone').value }), false);
+      const phone = $('#lkPhone').value;
+      const data = await api('loan.lookup', { id: $('#lkId').value, phone });
+      renderLoanSlip(view, data, false);
+      if (data.loan['狀態'] === LOAN_OUT) {
+        state.renewPhone = phone;
+        view.insertAdjacentHTML('afterbegin', '<div class="card no-print"><div class="row spread"><span>' + esc(t('應還日期')) + ' <strong>' + esc(data.loan['預計歸還日']) + '</strong></span>' +
+          '<a class="btn primary" href="#/renew/' + encodeURIComponent(data.loan['借用單號']) + '">' + esc(t('申請續借')) + '</a></div></div>');
+      }
     } catch (e) {
       toast(tMsg(e.message), true);
     }
@@ -1025,7 +1036,7 @@ function gotoQr(text, manual) {
   }
   if (p.type === 'LOAN' || p.type === 'TEMP') {
     state.lookupId = p.key;
-    location.hash = (p.type === 'TEMP' ? '#/temp/' : '#/loans/') + encodeURIComponent(p.key);
+    location.hash = (p.type === 'TEMP' ? '#/temp/' : '#/renew/') + encodeURIComponent(p.key);
     return true;
   }
   location.hash = '#/asset/' + ASSET_TYPES[p.type].qr + '/' + encodeURIComponent(p.key);
@@ -2757,6 +2768,206 @@ async function viewWaitlist(view) {
   };
 }
 
+// ----- 續借（M2-15）-----
+
+/** 掃 L05／L01 的 QR 或從查詢頁進來：管理者轉到借用單；借用人驗證手機後申請續借。 */
+async function viewRenew(view, params) {
+  const scanned = String(params[0] || '').toUpperCase();
+  if (can(state.me.role, 'loan.manage')) {
+    try {
+      const d = await apiView('loan.get', { id: baseLoanId(scanned) });
+      if (isCertOutdated(d.loan, scanned)) toast('這張借用證明已失效，已續借為 ' + currentCertId(d.loan), true);
+    } catch (e) { /* 借用單頁會顯示錯誤 */ }
+    location.replace('#/loans/' + encodeURIComponent(baseLoanId(scanned)));
+    return;
+  }
+  view.innerHTML = '<h1>' + esc(t('續借')) + '</h1><form class="card" id="rnForm"><div class="meta">' + esc(t('借用單號')) + ' <strong>' + esc(scanned) + '</strong></div>' +
+    '<label for="rnPhone">' + esc(t('申請時填的手機')) + '</label><input id="rnPhone" type="tel" autocomplete="tel" value="' + esc(state.renewPhone || '') + '">' +
+    '<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="primary" type="submit">' + esc(t('查詢')) + '</button></div></form>' +
+    '<a class="btn" href="#/public">' + esc(t('回可借設備')) + '</a>';
+  const go = async () => {
+    const phone = $('#rnPhone').value;
+    try {
+      const info = await api('renew.info', { id: scanned, phone });
+      state.renewPhone = phone;
+      renderRenew(view, info, phone);
+    } catch (e) { toast(tMsg(e.message), true); }
+  };
+  $('#rnForm').onsubmit = (ev) => { ev.preventDefault(); go(); };
+  if (state.renewPhone) go();
+}
+
+function renderRenew(view, info, phone) {
+  const l = info.loan;
+  const id = l['借用單號'];
+  const itemsHtml = '<ul class="list">' + info.items.map((it) => '<li><strong>' + esc(it['系所編號']) + '</strong> ' + esc(it['名稱']) +
+    (it['規格'] ? ' <span class="meta">' + esc(it['規格']) + '</span>' : '') + (it.waiting ? ' <span class="chip bad">' + esc(t('有人候補')) + '</span>' : '') + '</li>').join('') + '</ul>';
+  const head = (info.outdated ? '<div class="card" style="border-color:var(--bad)"><strong style="color:var(--bad)">' + esc(t('這張借用證明已失效')) + '</strong><div class="meta">' +
+      esc(t('已續借，目前有效的是 {0}，請以新的借用證明為準。', info.current)) + '</div></div>' : '') +
+    '<div class="card"><div class="row spread"><strong>' + esc(info.current) + '</strong><span class="chip">' + esc(t(l['狀態'])) + '</span></div>' +
+    '<div class="meta">' + esc(t('應還日期')) + ' <strong>' + esc(l['預計歸還日']) + '</strong>｜' + esc(t('已續借 {0} 次（上限 {1} 次）', info.times - 1, RENEW_MAX_TIMES)) + '</div>' + itemsHtml + '</div>';
+  if (info.pending) {
+    const p = info.pending;
+    view.innerHTML = '<h1>' + esc(t('續借')) + '</h1>' + head + '<div class="card"><strong>' + esc(t('續借申請等系辦確認')) + '</strong><div class="meta">' +
+      esc(t('續借至')) + ' ' + esc(p['續借至']) + '｜' + esc(t('申請編號')) + ' ' + esc(p['申請編號']) + '</div><p class="meta">' +
+      esc(t('請列印續借申請單（L06），找指導教授簽名後交到系辦；系辦確認後會印新的借用證明。')) + '</p>' +
+      '<button type="button" class="primary" id="rnL06">' + esc(t('列印續借申請單 L06')) + '</button></div>';
+    $('#rnL06').onclick = () => showL06(view, { loan: l, request: p, items: info.items, unit: info.unit, units: info.units });
+    return;
+  }
+  if (info.blockers.length) {
+    view.innerHTML = '<h1>' + esc(t('續借')) + '</h1>' + head + '<div class="card"><strong>' + esc(t('目前不能線上續借')) + '</strong><ul>' +
+      info.blockers.map((b) => '<li>' + esc(tMsg(b)) + '</li>').join('') + '</ul></div><a class="btn" href="#/public">' + esc(t('回可借設備')) + '</a>';
+    return;
+  }
+  const photos = [];
+  view.innerHTML = '<h1>' + esc(t('續借')) + '</h1>' + head +
+    '<form class="card" id="rnReq"><label for="rnTo">' + esc(t('續借至')) + '</label><input id="rnTo" type="date" min="' + esc(l['預計歸還日']) + '" max="' + esc(info.maxTo) + '" value="' + esc(info.maxTo) + '">' +
+    '<div class="meta">' + esc(t('每次最長 {0} 個月，最晚 {1}。', RENEW_MAX_MONTHS, info.maxTo)) + (info.needSupervisor ? ' ' + esc(t('已超過續借上限，這次需要保管單位主管簽名。')) : '') + '</div>' +
+    '<label for="rnWhy">' + esc(t('續借原因')) + '</label><input id="rnWhy" maxlength="300">' +
+    '<label>' + esc(t('現況照片（{0}～{1} 張，拍設備全貌與配件）', RENEW_MIN_PHOTOS, RENEW_MAX_PHOTOS)) + '</label>' +
+    '<div class="row"><button type="button" id="rnShot">' + icon('camera', true) + ' ' + esc(t('拍照或選照片')) + '</button><span class="meta" id="rnCount"></span>' +
+    '<input type="file" id="rnFile" accept="image/*" capture="environment" hidden></div>' +
+    '<div id="rnErr" class="meta" style="color:var(--bad);margin-top:6px"></div>' +
+    '<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="primary" type="submit" id="rnGo">' + esc(t('送出續借申請')) + '</button></div></form>';
+  const showCount = () => { $('#rnCount').textContent = t('已上傳 {0} 張', photos.length); };
+  showCount();
+  $('#rnShot').onclick = () => { if (photos.length >= RENEW_MAX_PHOTOS) { toast(t('現況照片最多 {0} 張', RENEW_MAX_PHOTOS), true); return; } $('#rnFile').click(); };
+  $('#rnFile').onchange = async () => {
+    const file = $('#rnFile').files[0];
+    $('#rnFile').value = '';
+    if (!file) return;
+    try {
+      toast(t('上傳中…'));
+      const blob = await compressImage(file, 1600, 0.8);
+      const r = await api('renew.photo', { id, phone, base64: await blobToBase64(blob) });
+      photos.push(r.fileId);
+      showCount();
+    } catch (e) { toast(tMsg(e.message), true); }
+  };
+  $('#rnReq').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const input = { to: $('#rnTo').value, reason: $('#rnWhy').value, photoCount: photos.length };
+    const c = renewCheck(Object.assign({}, l, { '續借次數': String(info.times - 1) }), input, { today: info.today });
+    if (c.errors.length) { $('#rnErr').innerHTML = c.errors.map((m) => esc(tMsg(m))).join('<br>'); return; }
+    $('#rnGo').disabled = true;
+    try {
+      const r = await api('renew.request', { id, phone, to: input.to, reason: input.reason, photoIds: photos });
+      showL06(view, r);
+    } catch (e) { $('#rnGo').disabled = false; $('#rnErr').innerHTML = esc(tMsg(e.message)).replace(/；/g, '<br>'); }
+  };
+}
+
+/** 顯示 L06 列印頁（借用人送出後，或管理者從借用單頁）。data：{ loan, request, items, unit, units }。 */
+function showL06(view, data, backHref) {
+  view.innerHTML = (backHref ? '' : '<div class="card no-print"><strong>' + esc(t('已送出續借申請。')) + '</strong><div class="meta">' +
+      esc(t('請列印續借申請單（L06），找指導教授簽名後交到系辦；系辦確認後會印新的借用證明。')) + '</div></div>') +
+    l06Html(data) + '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">' + esc(t('列印續借申請單 L06')) + '</button>' +
+    '<a class="btn" href="' + esc(backHref || '#/public') + '">' + esc(backHref ? '回借用單' : t('回可借設備')) + '</a></div>';
+  $('#slipPrint').onclick = () => window.print();
+  drawSlipQrs(view);
+}
+
+/** L06 續借申請單（一頁，中英並陳）。 */
+function l06Html(data) {
+  const l = data.loan;
+  const q = data.request;
+  const staff = l['身分'] === LOAN_IDENTITY_STAFF;
+  const sup = supervisorTitle(findUnit(data.units, l['保管單位']));
+  const needSup = q['需主管簽核'] === '是';
+  const f = (label, value, wide) => '<div class="f' + (wide ? ' wide' : '') + '"><span class="k">' + label + '</span><span class="v">' + value + '</span></div>';
+  const items = data.items || [];
+  return '<div class="slip"><div class="slip-page"><div class="slip-head"><div class="slip-qr" data-qr="' + esc(loanQrUrl(l['借用單號'])) + '" aria-label="QR"></div>' +
+    '<div class="slip-title"><h1>' + esc(data.unit || '') + ' 設備續借申請單<span class="en">' + esc(EN[data.unit] || '') + ' — Equipment Loan Extension Request</span></h1>' +
+    '<div class="meta">續借單號 <span class="en">Extension No.</span>：<strong class="slip-id">' + esc(l['借用單號'] + '-R' + q['次數']) + '</strong>（申請 ' + esc(q['申請編號']) + '）　申請日期 <span class="en">Date</span>：' +
+    esc(String(q['申請時間']).slice(0, 10)) + '</div></div><div class="slip-form">表單 COIC-L06<br>版本 2026.12<br>第 ' + esc(q['次數']) + ' 次續借／上限 ' + RENEW_MAX_TIMES + ' 次<br>' +
+    '<span class="en">Extension ' + esc(q['次數']) + ' of ' + RENEW_MAX_TIMES + '</span></div></div>' +
+    '<div class="slip-info" style="margin-top:3mm">' + f(bi('借用人姓名'), esc(l['借用人姓名']) + '（' + esc(l['學號或職號']) + '）') + f(bi('指導教授'), staff ? '不適用 N/A' : esc(l['指導教授'] || '')) +
+    f('原應還日期 <span class="en">Current Due Date</span>', '<strong>' + esc(q['原應還日']) + '</strong>') +
+    f('續借至 <span class="en">Extend to</span>', '<strong>' + esc(q['續借至']) + '</strong>（最長 ' + RENEW_MAX_MONTHS + ' 個月 <span class="en">max. ' + RENEW_MAX_MONTHS + ' months</span>）') +
+    f('續借原因 <span class="en">Reason</span>', esc(q['原因']), true) + '</div>' +
+    '<h2 class="slip-h">續借物品 <span class="en">Items to Extend</span>（共 ' + items.length + ' 件）</h2>' +
+    '<table class="grid-table"><colgroup><col style="width:6%"><col style="width:18%"><col><col style="width:30%"></colgroup><thead><tr><th>#</th><th>系所編號 <span class="en">Equip. No.</span></th>' +
+    '<th>名稱／規格 <span class="en">Item</span></th><th>系辦確認 <span class="en">Office Check</span></th></tr></thead><tbody>' +
+    items.map((it, i) => '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(it['系所編號']) + '</strong></td><td>' + esc(it['名稱']) + (it['規格'] ? '<div class="meta">' + esc(it['規格']) + '</div>' : '') +
+      '</td><td>□ 看照片 <span class="en">Photos</span>　□ 現場看 <span class="en">In person</span></td></tr>').join('') + '</tbody></table>' +
+    '<p class="meta">現況照片 ' + esc(q.photos || 0) + ' 張已上傳。送出時系統已檢查：無人候補同款設備' + (needSup ? '；已超過續借上限，需保管單位主管簽核。' : '、未超過續借上限。') +
+    '<span class="en" style="display:block">' + esc(q.photos || 0) + ' photos uploaded. No one is waiting for these items' + (needSup ? '; the extension limit is exceeded, so the head of unit must approve.' : '; extension limit not exceeded.') + '</span></p>' +
+    '<h2 class="slip-h">簽核 <span class="en">Signatures</span></h2><div class="signs">' +
+    '<div>借用人簽名／日期 <span class="en">Borrower / Date</span><small class="meta">設備現況良好，同意續借期間適用原借用規定。</small><span></span></div>' +
+    (staff ? '<div class="na">指導教授 <span class="en">Advisor</span><span>不適用 N/A</span></div>' : '<div>指導教授 <span class="en">Advisor</span><span></span></div>') +
+    (needSup ? '<div>' + esc(sup.zh) + ' <span class="en">' + esc(sup.en) + '</span><span></span></div>' : '<div class="na">保管單位主管 <span class="en">Head of Unit</span><span>不適用 N/A（未超過續借上限）</span></div>') +
+    '<div>系辦確認／日期 <span class="en">Confirmed by Staff / Date</span><span></span></div></div>' +
+    '<p class="meta slip-terms">系辦確認後會印出新的借用證明（L05），原證明失效。<span class="en" style="display:block">After confirmation a new loan certificate (L05) is issued and the old one becomes invalid.</span></p></div></div>';
+}
+
+/** 借用單頁：續借申請（核准、退回、上傳 L06）與續借紀錄。 */
+function renewCardHtml(data) {
+  const list = data.renewals || [];
+  if (!list.length) return '';
+  const p = list.find((r) => r['狀態'] === RENEW_PENDING);
+  const done = list.filter((r) => r !== p);
+  return (p ? '<div class="card" id="rnCard"><h2><span class="chip warn">續借申請</span> 第 ' + esc(p['次數']) + ' 次' + (p['需主管簽核'] === '是' ? '（超過上限，需主管簽）' : '') + '</h2>' +
+      '<div class="meta">' + esc(p['原應還日']) + ' → <strong>' + esc(p['續借至']) + '</strong>｜原因：' + esc(p['原因']) + '｜申請 ' + esc(String(p['申請時間']).slice(0, 16)) + '</div>' +
+      '<div class="row" style="margin-top:6px">' + p.photoIds.map((f, i) => '<button type="button" class="small" data-rf="' + esc(p['申請編號']) + '|' + esc(f) + '">現況照片 ' + (i + 1) + '</button>').join('') +
+      p.scans.map((f, i) => '<button type="button" class="small" data-rf="' + esc(p['申請編號']) + '|' + esc(f) + '">L06 掃描 ' + (i + 1) + '</button>').join('') + '</div>' +
+      '<div class="row" style="margin-top:6px"><a class="btn small" href="#/loans/' + encodeURIComponent(p['借用單號']) + '/l06">列印 L06</a>' +
+      '<button type="button" class="small" id="rnUp">' + icon('upload', true) + ' 上傳簽好的 L06</button><input type="file" id="rnUpFile" accept="image/*,application/pdf" hidden></div>' +
+      '<div class="row" style="margin-top:6px">' + RENEW_CHECKS.map((c) => '<label class="radio"><input type="radio" name="rnCheck" value="' + c + '"> ' + c + '</label>').join('') + '</div>' +
+      '<div class="row" style="margin-top:8px;justify-content:flex-end"><button type="button" class="danger" id="rnReject">退回</button><button type="button" class="primary" id="rnApprove">核准續借</button></div></div>' : '') +
+    (done.length ? '<div class="card"><h2>續借紀錄</h2><ul class="list">' + done.map((r) => '<li><strong>' + esc(r['續借編號'] || r['申請編號']) + '</strong> <span class="chip">' + esc(r['狀態']) + '</span>' +
+      '<div class="meta">' + esc(r['原應還日']) + ' → ' + esc(r['續借至']) + '｜' + esc(r['原因']) + (r['核准時間'] ? '｜核准 ' + esc(String(r['核准時間']).slice(0, 16)) + ' ' + esc(r['確認方式']) : '') +
+      (r['退回原因'] ? '｜退回：' + esc(r['退回原因']) : '') + '｜經辦 ' + esc(r['經辦']) + '</div></li>').join('') + '</ul></div>' : '');
+}
+
+function bindRenewCard(view, data) {
+  const id = data.loan['借用單號'];
+  view.querySelectorAll('[data-rf]').forEach((b) => {
+    b.onclick = async () => { const [reqId, fileId] = b.dataset.rf.split('|'); try { openBase64File(await api('renew.file', { reqId, fileId })); } catch (e) { toast(e.message, true); } };
+  });
+  const p = (data.renewals || []).find((r) => r['狀態'] === RENEW_PENDING);
+  if (!p || !$('#rnCard')) return;
+  $('#rnUp').onclick = () => $('#rnUpFile').click();
+  $('#rnUpFile').onchange = async () => {
+    const file = $('#rnUpFile').files[0];
+    $('#rnUpFile').value = '';
+    if (!file) return;
+    try { toast('上傳中…'); await uploadPicked(file, 'renew.uploadL06', { reqId: p['申請編號'] }); toast('已上傳'); viewLoan(view, [id]); } catch (e) { toast(e.message, true); }
+  };
+  $('#rnApprove').onclick = async (ev) => {
+    const check = (view.querySelector('input[name=rnCheck]:checked') || {}).value;
+    const errs = renewApproveErrors(check, p.scans.length);
+    if (errs.length) { toast(errs.join('；'), true); return; }
+    ev.target.disabled = true;
+    try {
+      await api('renew.approve', { reqId: p['申請編號'], check });
+      toast('已核准續借，請列印新的借用證明');
+      location.hash = '#/loans/' + encodeURIComponent(id) + '/l05';
+    } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+  };
+  $('#rnReject').onclick = () => {
+    const dlg = $('#dialog');
+    $('#dialogForm').innerHTML = '<h2>退回續借</h2><label for="rjWhy">原因（會寄給借用人）</label><input id="rjWhy" maxlength="200" placeholder="例：有人候補、設備需檢修">' +
+      '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button type="button" class="danger" id="rjGo">退回</button></div>';
+    dlg.showModal();
+    $('#rjGo').onclick = async (ev) => {
+      if (!$('#rjWhy').value.trim()) { toast('請寫退回原因', true); return; }
+      ev.target.disabled = true;
+      try { const r = await api('renew.reject', { reqId: p['申請編號'], reason: $('#rjWhy').value }); dlg.close(); toast('已退回'); renderLoan(view, r); } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+    };
+  };
+}
+
+async function viewLoanL06(view, params) {
+  view.innerHTML = '<p class="muted">載入中…</p>';
+  let data;
+  try { data = await api('loan.get', { id: params[0] }); } catch (e) { view.innerHTML = '<div class="card"><p>' + esc(e.message) + '</p></div>'; return; }
+  const q = (data.renewals || [])[0];
+  if (!q) { view.innerHTML = '<div class="card"><p>這張單沒有續借申請。</p></div>'; return; }
+  const items = data.details.filter((d) => d['狀態'] === DETAIL_OUT).map((d) => ({ 系所編號: d['系所內部編號'] || d.item['系所編號'], 名稱: d['名稱'], 規格: d.item['規格'] }));
+  showL06(view, { loan: data.loan, request: Object.assign({}, q, { photos: q.photoIds.length }), items, unit: data.unit, units: data.units }, '#/loans/' + encodeURIComponent(params[0]));
+}
+
 // ----- 借用管理（借用 A）-----
 
 /** 單張借用單的作廢、重新申請、立即刪除按鈕。 */
@@ -2871,7 +3082,7 @@ async function viewLoans(view) {
     });
     $('#loList').innerHTML = '<div class="card"><ul class="list">' + (list.map((l) => '<li><a href="#/loans/' + encodeURIComponent(l['借用單號']) + '" style="color:inherit;text-decoration:none">' +
       '<div class="row spread"><strong>' + esc(l['借用單號']) + ' ' + esc(l['借用人姓名']) + '</strong>' +
-      (isApprovalPending(l) ? '<span class="chip warn">待補簽核</span>' : '<span class="chip">' + esc(l['狀態']) + '</span>') + '</div>' +
+      (l['續借申請'] ? '<span class="chip warn">續借申請</span>' : isApprovalPending(l) ? '<span class="chip warn">待補簽核</span>' : '<span class="chip">' + esc(l['狀態']) + '</span>') + '</div>' +
       (l['狀態'] === LOAN_VOID ? '<div class="meta">' + esc(l['作廢原因'] || VOID_REASON_EXPIRED) + '｜' + voidLeftText(l, data.keepDays) + '</div>' : '') +
       '<div class="meta">' + esc(l['系所單位']) + '｜' + esc(l['預計借出日']) + ' ～ ' + esc(l['預計歸還日']) + '｜申請 ' + esc(String(l['申請時間']).slice(0, 16)) + '</div>' +
       '<div class="codes" style="margin-top:4px">' + l.items.map((i) => '<span class="chip">' + esc(i.code) + '</span>').join('') + '</div></a></li>').join('') ||
@@ -2958,11 +3169,15 @@ function l05Html(data) {
   const unitName = data.unit || '';
   const sup = supervisorTitle(findUnit(data.units, l['保管單位']));
   const scans = String(l['簽核單'] || '').split(',').filter(Boolean).length;
-  const head = (n, sub) => '<div class="slip-head"><div class="slip-qr" data-qr="' + esc(loanQrUrl(id)) + '" aria-label="QR"></div>' +
+  const cert = currentCertId(l);
+  const lastRenew = (data.renewals || []).find((r) => r['狀態'] === RENEW_APPROVED);
+  const head = (n, sub) => '<div class="slip-head"><div class="slip-qr" data-qr="' + esc(loanQrUrl(cert)) + '" aria-label="QR"></div>' +
     '<div class="slip-title"><h1>' + esc(unitName) + ' 設備借用證明' + (sub ? '<small>' + sub + '</small>' : '') +
     '<span class="en">' + esc(EN[unitName] || '') + ' — Equipment Loan Certificate</span></h1>' +
-    '<div class="meta">借用單號 <span class="en">Loan No.</span>：<strong class="slip-id">' + esc(id) + '</strong>　借出時間 <span class="en">Issued</span>：' +
-    esc(String(l['借出時間']).slice(0, 16)) + '</div></div>' +
+    '<div class="meta">借用單號 <span class="en">Loan No.</span>：<strong class="slip-id">' + esc(cert) + '</strong>　借出時間 <span class="en">Issued</span>：' +
+    esc(String(l['借出時間']).slice(0, 16)) + '</div>' +
+    (lastRenew ? '<div class="meta"><strong>第 ' + esc(lastRenew['次數']) + ' 次續借</strong>：取代先前的借用證明，原證明於 ' + esc(String(lastRenew['核准時間']).slice(0, 16)) + ' 失效。' +
+      '<span class="en"> Extension ' + esc(lastRenew['次數']) + ' — replaces the previous certificate, which became invalid at ' + esc(String(lastRenew['核准時間']).slice(0, 16)) + '.</span></div>' : '') + '</div>' +
     '<div class="slip-form">表單 COIC-L05<br>版本 2026.12<br>借用人收執 <span class="en">Borrower copy</span><br>' + pageNo(n) + '</div></div>';
   const colgroup = '<colgroup><col style="width:6%"><col style="width:16%"><col><col style="width:20%"><col style="width:24%"></colgroup>';
   const table = (rows) => '<table class="grid-table slip-items">' + colgroup +
@@ -2994,8 +3209,8 @@ function l05Html(data) {
     '<div class="signs"><div>借用人簽收 <span class="en">Received by Borrower</span><small class="meta">已核對物品、配件與外觀 Items checked</small><span></span></div>' +
     '<div>借出經手人簽名 <span class="en">Issued by Staff</span><span></span></div>' +
     '<div>時間 <span class="en">Time</span>：　　月　　日　　時　　分<span></span></div></div>' +
-    '<p class="meta slip-terms">到期前請歸還；要延長請在到期前洽系辦辦理續借。遺失或損壞應立即通知系辦，並依規定賠償。' +
-    '<span class="en" style="display:block">Please return the items by the due date, or contact the office before then to request an extension. Report any loss or damage immediately; compensation follows university rules.</span></p></div>';
+    '<p class="meta slip-terms">到期前 3 天系統會寄信提醒。要續借請在到期前掃上方 QR 申請（需驗證手機）；有人候補同款時不能續借。遺失或損壞應立即通知系辦，並依規定賠償。' +
+    '<span class="en" style="display:block">A reminder is emailed 3 days before the due date. To extend, scan the QR code above before the due date (mobile number required); no extension if others are waiting. Report any loss or damage immediately; compensation follows university rules.</span></p></div>';
   const more = rest.map((rows, i) => '<div class="slip-page">' + head(i + 2, '借出物品（續）<span class="en">Items (cont.)</span>') +
     '<div class="meta slip-unit">借用人 <span class="en">Borrower</span>：<strong>' + esc(l['借用人姓名']) + '</strong>　應還日期 <span class="en">Due</span>：<strong>' + esc(l['預計歸還日']) +
     '</strong>　第 ' + rows[0].no + '～' + rows[rows.length - 1].no + ' 件，共 ' + items.length + ' 件</div>' + table(rows) + '</div>').join('');
@@ -3028,6 +3243,7 @@ async function viewLoan(view, params) {
 function renderLoan(view, data) {
   renderLoanBody(view, data);
   bindLoanAdmin(view, data);
+  bindRenewCard(view, data);
 }
 
 function renderLoanBody(view, data) {
@@ -3062,6 +3278,7 @@ function renderLoanBody(view, data) {
       '先借後補簽</h2><p class="meta">' + esc(supervisorTitle(findUnit(data.units, l['保管單位'])).zh) + ' 尚未簽核，期限 <strong>' + esc(l['補簽期限']) +
       '</strong>，過了當逾期處理。補簽後請上傳簽好的申請單，再按下方按鈕。</p>' +
       '<div class="row"><button type="button" class="primary" id="lnApprove">上傳簽好的單並完成補簽</button><input type="file" id="lnApproveFile" accept="image/*,application/pdf" hidden></div></div>' : '') +
+    renewCardHtml(data) +
     (l['狀態'] === LOAN_VOID ? '<div class="card"><h2>回收區</h2><p class="meta">這張單已作廢，物品已回到可借清單。' + esc(voidLeftText(l, data.keepDays)) +
       '。要恢復請按「重新申請」：沿用借用人資料，物品重新配（原本那件還能借就用原本的，否則換同款），產生新單號，這張隨即刪除。</p>' +
       '<div class="row"><button type="button" class="primary" id="lnReapply">重新申請</button>' +

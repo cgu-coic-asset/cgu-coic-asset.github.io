@@ -276,7 +276,7 @@ function loanGet_(payload) {
     return o;
   });
   return { loan: publicRow_(loan), details: details, unit: setting_('單位名稱'), units: units, group: loanGroupIds_(loan),
-    keepDays: voidKeepDays(setting_('作廢保留天數')) };
+    keepDays: voidKeepDays(setting_('作廢保留天數')), renewals: renewalsOf_(id) };
 }
 
 /** 換件只能換同一保管單位的物品（舊單沒有保管單位就不限制）。回傳 function(物品列) → 布林。 */
@@ -514,7 +514,8 @@ function loanReminders_() {
     pending: r.pending.length,
     openCases: readRows_(caseSheet_()).filter(isCaseOpen).length,
   };
-  return { stale: r.stale.map(slim), overdue: r.overdue.map(slim), pending: r.pending.map(slim), counts: counts };
+  const renewals = loans.filter(function (l) { return l['狀態'] === LOAN_OUT && l['續借申請']; }).map(function (l) { return { id: l['借用單號'], name: l['借用人姓名'], phone: l['手機'], req: l['續借申請'] }; });
+  return { stale: r.stale.map(slim), overdue: r.overdue.map(slim), pending: r.pending.map(slim), renewals: renewals, counts: counts };
 }
 
 /** 清單用：借出中的系所物品 → { 單號, 預計歸還日, 逾期 }。 */
