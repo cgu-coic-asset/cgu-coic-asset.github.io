@@ -66,7 +66,7 @@ class ApiError extends Error {
 }
 
 /** 只讀取的動作；其他動作（寫入）送出前清掉畫面快取。 */
-const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
+const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
   'asset.list', 'asset.get', 'photo.list', 'photo.get', 'fixed.records', 'managed.overview', 'selfcheck.data', 'loan.list', 'loan.get',
   'loan.reminders', 'loan.lookup', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
   'system.status', 'system.alerts', 'handover.status', 'handover.preview', 'handover.download', 'import.current']);
@@ -326,6 +326,8 @@ const routes = [
   { re: /^#\/public$/, view: viewPublicList },
   { re: /^#\/apply$/, view: viewApply },
   { re: /^#\/loan$/, view: viewLoanLookup },
+  { re: /^#\/wait$/, view: viewWaitForm },
+  { re: /^#\/waitlist$/, view: viewWaitlist, perm: 'loan.manage' },
   { re: /^#\/inventory$/, view: viewInventory, perm: 'inventory.record' },
   { re: /^#\/inventory\/([^/]+)$/, view: viewBatch, perm: 'inventory.record' },
   { re: /^#\/cases$/, view: viewCases, perm: 'case.open' },
@@ -430,7 +432,7 @@ function tabItems() {
   if (can(me.role, 'asset.view')) {
     return [
       { href: '#/', label: '首頁', icon: 'home', match: /^#?\/?$/ },
-      { href: '#/loans', label: '借用', icon: 'swap', match: /^#\/(loans|apply|loan|temp)\b/ },
+      { href: '#/loans', label: '借用', icon: 'swap', match: /^#\/(loans|apply|loan|temp|waitlist)\b/ },
       { href: '#/scan', label: '掃描', icon: 'scan', match: /^#\/scan/, scan: true },
       { href: '#/assets', label: '清單', icon: 'list', match: /^#\/(assets|asset)\b/ },
       { href: '#/more', label: '更多', icon: 'more', match: /^#\/(more|inventory|managed|selfcheck|l02|cases|import|admins|units|system|logs|fixed|mine)\b/ },
@@ -440,7 +442,7 @@ function tabItems() {
     return [
       { href: '#/', label: '首頁', icon: 'home', match: /^#?\/?$/ },
       { href: '#/scan', label: '掃描', icon: 'scan', match: /^#\/scan/, scan: true },
-      { href: '#/public', label: '可借設備', icon: 'box', match: /^#\/(public|apply|loan)\b/ },
+      { href: '#/public', label: '可借設備', icon: 'box', match: /^#\/(public|apply|loan|wait)\b/ },
     ];
   }
   return [];
@@ -563,6 +565,7 @@ async function viewPublicList(view, params, note) {
     '<div class="seg" role="group" aria-label="' + esc(t('顯示')) + '"><button type="button" data-only="0">' + esc(t('全部')) + '</button><button type="button" data-only="1">' + esc(t('現在可借')) + '</button></div>' +
     '<div id="pubList"></div>';
   // 綠＝充足；琥珀＝已借出一部分、只剩 1 件或兩成以下；紅＝現在不能借
+  const waits = data.waits || {};
   const tone = (g) => !g.lendable ? 'bad' : g.lendable < g.total && (g.lendable === 1 || g.lendable / g.total <= 0.2) ? 'warn' : 'ok';
   const draw = () => {
     view.querySelectorAll('[data-only]').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.only === '1') === ui.only)));
@@ -578,11 +581,16 @@ async function viewPublicList(view, params, note) {
       const chip = '<span class="chip ' + tone(g) + '">' + esc(g.lendable ? t('可借 {0}／共 {1}', g.lendable, g.total) : t('目前不能借（共 {0}）', g.total)) + '</span>';
       return '<div class="pubcard"><span class="kind" title="' + esc(t(ASSET_KIND_LABELS[g.kind] || '')) + '">' + kindIcon(g.kind) + '</span><div class="bd">' +
         '<strong>' + esc(g.name) + '</strong><div class="meta">' + esc(g.spec || ' ') + '</div>' +
-        '<div class="line3">' + chip + '<span class="stepper" data-g="' + esc(k) + '">' +
+        '<div class="line3">' + chip + (g.lendable ? '<span class="stepper" data-g="' + esc(k) + '">' +
         '<button type="button" data-d="-1" aria-label="' + esc(t('少借一件 {0}', g.name)) + '"' + (n ? '' : ' disabled') + '>−</button>' +
         '<output aria-live="polite">' + n + '</output>' +
-        '<button type="button" data-d="1" aria-label="' + esc(t('多借一件 {0}', g.name)) + '"' + (n < g.lendable ? '' : ' disabled') + '>＋</button></span></div></div></div>';
+        '<button type="button" data-d="1" aria-label="' + esc(t('多借一件 {0}', g.name)) + '"' + (n < g.lendable ? '' : ' disabled') + '>＋</button></span>'
+        : '<button type="button" class="small" data-wait="' + esc(k) + '">' + esc(t('登記候補')) + '</button>') + '</div>' +
+        (waits[k] ? '<div class="meta">' + esc(t('{0} 人候補中', waits[k].people)) + '</div>' : '') + '</div></div>';
     }).join('') || '<div class="card"><p class="muted" style="margin:0">' + esc(t(groups.length ? '沒有符合的設備。' : '目前沒有開放借用的設備。')) + '</p></div>';
+    $('#pubList').querySelectorAll('[data-wait]').forEach((b) => {
+      b.onclick = () => { state.waitGroup = groups.find((x) => groupKey(x) === b.dataset.wait); location.hash = '#/wait'; };
+    });
     $('#pubList').querySelectorAll('.stepper button').forEach((b) => {
       b.onclick = () => {
         const k = b.parentNode.dataset.g;
@@ -2667,6 +2675,88 @@ function l02Html(groups, meta) {
   }).join('') + '</div>';
 }
 
+
+// ----- 候補（M2-16）-----
+
+/** 訪客登記候補：可借設備某款全部不能借時。 */
+function viewWaitForm(view) {
+  const g = state.waitGroup;
+  if (!g) { location.hash = '#/public'; return; }
+  const openedAt = Date.now();
+  const f = (name, label, type, req) => '<label for="wt_' + name + '">' + esc(t(label)) + (req ? '' : esc(t('（選填）'))) + '</label><input id="wt_' + name + '" type="' + (type || 'text') + '"' +
+    (name === 'Email' ? ' autocomplete="email"' : name === '手機' ? ' autocomplete="tel"' : '') + '>';
+  view.innerHTML = '<h1>' + esc(t('登記候補')) + '</h1>' +
+    '<div class="card"><strong>' + esc(g.name) + '</strong><div class="meta">' + esc(g.spec || '') + '</div>' +
+    '<p class="meta">' + esc(t('這款目前都借出或已有人申請。登記後，有可借的會依登記先後寄信通知您，再到網站申請（先申請先借）。')) + '</p></div>' +
+    '<form class="card" id="wtForm"><label for="wt_件數">' + esc(t('需要幾件')) + '</label><input id="wt_件數" type="number" min="1" max="' + Math.min(g.total, WAIT_MAX_QTY) + '" value="1">' +
+    f('借用人姓名', '借用人姓名', 'text', true) + f('學號或職號', '學號或職號', 'text', false) + f('系所單位', '系所單位', 'text', false) +
+    f('手機', '手機', 'tel', true) + f('Email', 'Email', 'email', true) + f('備註', '備註', 'text', false) +
+    '<div class="hp" aria-hidden="true"><label>' + t('網站') + '<input id="wtWebsite" tabindex="-1" autocomplete="off"></label></div>' +
+    '<div id="wtErr" class="meta" style="color:var(--bad);margin-top:6px"></div>' +
+    '<div class="row" style="margin-top:12px;justify-content:flex-end"><a class="btn" href="#/public">' + esc(t('回可借設備')) + '</a><button class="primary" id="wtGo" type="submit">' + esc(t('登記候補')) + '</button></div></form>';
+  $('#wtForm').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const payload = { '名稱': g.name, '規格': g.spec || '', _meta: { hp: $('#wtWebsite').value, elapsed: Math.round((Date.now() - openedAt) / 1000) } };
+    ['件數', '借用人姓名', '學號或職號', '系所單位', '手機', 'Email', '備註'].forEach((k) => { payload[k] = $('#wt_' + k).value; });
+    const check = validateWaitRequest(payload);
+    if (!check.ok) { $('#wtErr').innerHTML = check.errors.map((m) => esc(tMsg(m))).join('<br>'); return; }
+    $('#wtGo').disabled = true;
+    try {
+      const r = await api('wait.add', payload);
+      state.waitGroup = null;
+      view.innerHTML = '<h1>' + esc(t('已登記候補')) + '</h1><div class="card"><p>' + esc(t('候補編號 {0}', r.id)) + '</p><p class="meta">' +
+        esc(r.ahead ? t('前面還有 {0} 人在等這款。', r.ahead) : t('您是第一位候補。')) + ' ' + esc(t('有可借的會寄信到您的 Email，請留意信件（也看看垃圾信件匣）。')) + '</p></div>' +
+        '<a class="btn primary" href="#/public">' + esc(t('回可借設備')) + '</a>';
+    } catch (e) {
+      $('#wtGo').disabled = false;
+      $('#wtErr').innerHTML = esc(tMsg(e.message));
+    }
+  };
+}
+
+/** 管理：候補名單。 */
+async function viewWaitlist(view) {
+  view.innerHTML = '<h1>候補</h1><p class="muted">載入中…</p>';
+  let data;
+  try { data = await apiView('wait.list', {}, () => viewWaitlist(view)); } catch (e) {
+    view.innerHTML = '<h1>候補</h1><div class="card"><p>' + esc(e.message) + '</p></div>';
+    return;
+  }
+  const tabs = [[WAIT_WAITING], [WAIT_NOTIFIED], [WAIT_CANCELLED, WAIT_EXPIRED]];
+  const names = ['等待中', '已通知', '已結束'];
+  const tab = Math.min(2, Number(storeGet('asset.waitTab') || 0));
+  const list = data.entries.filter((e) => tabs[tab].indexOf(e['狀態']) !== -1);
+  view.innerHTML = '<div class="row spread"><h1>候補</h1><button type="button" id="wtCheck">立即檢查並通知</button></div>' +
+    '<p class="meta muted">訪客在可借設備清單登記；有同款可借時（歸還、作廢、每天 3 點）依登記先後寄信通知，通知後就離開隊伍。等待中的候補會擋同款續借。</p>' +
+    '<div class="tabs">' + names.map((n, i) => '<button type="button" data-t="' + i + '" class="' + (i === tab ? 'on' : '') + '">' + n + ' ' +
+      data.entries.filter((e) => tabs[i].indexOf(e['狀態']) !== -1).length + '</button>').join('') + '</div>' +
+    '<div class="card"><ul class="list">' + (list.map((e) => {
+      const avail = data.available[waitKey(e['名稱'], e['規格'])] || 0;
+      return '<li><div class="row spread"><strong>' + esc(e['候補編號']) + ' ' + esc(e['名稱']) + (e['規格'] ? ' <span class="meta">' + esc(e['規格']) + '</span>' : '') + ' ×' + esc(e['件數']) + '</strong>' +
+        '<span class="chip">' + esc(e['狀態']) + '</span></div>' +
+        '<div class="meta">' + esc(e['借用人姓名']) + (e['學號或職號'] ? '（' + esc(e['學號或職號']) + '）' : '') + '｜' + esc(e['手機']) + '｜' + esc(e['Email']) +
+        (e['系所單位'] ? '｜' + esc(e['系所單位']) : '') + '</div><div class="meta">登記 ' + esc(String(e['登記時間']).slice(0, 16)) +
+        (e['通知時間'] ? '｜通知 ' + esc(String(e['通知時間']).slice(0, 16)) : '') + (e['結束原因'] ? '｜' + esc(e['結束原因']) : '') +
+        (e['狀態'] === WAIT_WAITING ? '｜目前可借 ' + avail + ' 件' : '') + (e['備註'] ? '｜' + esc(e['備註']) : '') + '</div>' +
+        (e['狀態'] === WAIT_WAITING ? '<div class="row" style="margin-top:6px"><button type="button" class="small danger" data-cancel="' + esc(e['候補編號']) + '">取消候補</button></div>' : '') + '</li>';
+    }).join('') || '<li class="muted">沒有資料</li>') + '</ul></div><a class="btn" href="#/loans">回借用</a>';
+  view.querySelectorAll('[data-t]').forEach((b) => { b.onclick = () => { storeSet('asset.waitTab', b.dataset.t); viewWaitlist(view); }; });
+  view.querySelectorAll('[data-cancel]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await api('wait.cancel', { id: b.dataset.cancel, reason: '管理者取消' }); toast('已取消'); viewWaitlist(view); } catch (e) { b.disabled = false; toast(e.message, true); }
+    };
+  });
+  $('#wtCheck').onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await api('wait.check', {});
+      toast('已通知 ' + r.notified + ' 位' + (r.expired ? '，過期 ' + r.expired + ' 筆' : ''));
+      viewWaitlist(view);
+    } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+  };
+}
+
 // ----- 借用管理（借用 A）-----
 
 /** 單張借用單的作廢、重新申請、立即刪除按鈕。 */
@@ -2771,7 +2861,7 @@ async function viewLoans(view) {
   view.innerHTML = '<h1>借用</h1><div class="tabs">' + LOAN_TABS.map((t, i) => '<button type="button" data-t="' + i + '" class="' + (i === tab ? 'on' : '') + '">' +
     t[0] + ' ' + data.loans.filter((l) => t[1].indexOf(l['狀態']) !== -1).length + '</button>').join('') + '</div>' +
     '<div class="card"><div class="row"><input id="loQ" class="grow1" type="search" placeholder="單號、借用人、學號、系所編號…"><a class="btn" href="#/public">可借設備</a>' +
-    (can(state.me.role, 'system.manage') ? '<button type="button" id="loMail">提醒信</button>' : '') + '</div></div><div id="loList"></div>';
+    '<a class="btn" href="#/waitlist">候補</a>' + (can(state.me.role, 'system.manage') ? '<button type="button" id="loMail">提醒信</button>' : '') + '</div></div><div id="loList"></div>';
   view.querySelectorAll('[data-t]').forEach((b) => { b.onclick = () => { storeSet('asset.loanTab', b.dataset.t); viewLoans(view); }; });
   const draw = () => {
     const words = $('#loQ').value.toLowerCase().split(/\s+/).filter(Boolean);

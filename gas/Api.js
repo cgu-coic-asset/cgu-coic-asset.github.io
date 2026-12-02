@@ -49,6 +49,11 @@ function actions_() {
     // 作廢（申請中 → 回收區）、從回收區重新申請、Super 立即永久刪除
     'loan.void': { perm: 'loan.manage', write: true, handler: loanVoid_ },
     'loan.approve': { perm: 'loan.manage', write: true, handler: loanApprove_ },
+    // 候補：訪客登記；管理者查看、取消、手動檢查（平常歸還、作廢、每日排程會自動檢查並寄信）
+    'wait.add': { perm: 'loan.apply', write: true, handler: waitAdd_ },
+    'wait.list': { perm: 'loan.manage', handler: waitList_ },
+    'wait.cancel': { perm: 'loan.manage', write: true, handler: waitCancel_ },
+    'wait.check': { perm: 'loan.manage', write: true, handler: waitCheck_ },
     // 到期提醒信：Super 預覽與手動寄出（平常由每日排程寄）
     'loan.reminderPreview': { perm: 'system.manage', handler: loanReminderPreview_ },
     'loan.reminderSend': { perm: 'system.manage', write: true, handler: loanReminderSend_ },

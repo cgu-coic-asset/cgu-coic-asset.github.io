@@ -37,6 +37,15 @@ const EN = {
   '送出後會產生借用單號，請印出（或存 PDF），找指導教授與保管單位主管簽名後帶到系辦。物品屬於不同保管單位時會分成幾張，每張各找一位主管簽。資料只用於本次借用管理。':
     'After submitting you get a loan number. Print the form (or save as PDF), have it signed by your advisor and the head of the custodial unit, then bring it to the department office. Items from different units are split into separate forms, each signed by that unit’s head. Your data is used only to manage this loan.',
   送出申請: 'Submit', 網站: 'Website',
+  // 候補
+  '登記候補': 'Join waitlist', '{0} 人候補中': '{0} waiting', '需要幾件': 'How many',
+  '這款目前都借出或已有人申請。登記後，有可借的會依登記先後寄信通知您，再到網站申請（先申請先借）。':
+    'All units are on loan or requested. Join the waitlist and we will email you in order when one becomes available; then apply on the website (first come, first served).',
+  '已登記候補': 'You are on the waitlist', '候補編號 {0}': 'Waitlist No. {0}', '前面還有 {0} 人在等這款。': '{0} people are ahead of you.',
+  '您是第一位候補。': 'You are first in line.', '有可借的會寄信到您的 Email，請留意信件（也看看垃圾信件匣）。': 'We will email you when it is available (please also check your spam folder).',
+  '請選擇要候補的設備': 'Please choose the equipment', '請填借用人姓名': 'Please enter your name', '請填手機': 'Please enter your mobile number', '請填 Email': 'Please enter your email',
+  '這支手機已經在候補這款設備了': 'This mobile number is already on the waitlist for this item', '這款現在有可借的，請直接申請': 'This item is available now. Please apply directly.',
+  '找不到這款設備，請重新整理清單': 'Item not found. Please reload the list.', '目前申請太多，請稍後再試': 'Too many requests. Please try again later.',
   // 送出後、查詢
   '借用人請用單號與手機查詢。': 'Borrowers: look up your loan with the loan number and mobile number.',
   '已送出申請。': 'Application submitted.',
@@ -73,6 +82,7 @@ const EN = {
 
 /** 有變數的訊息（後端或 shared 檢查產生）：中文樣式 → 英文。 */
 const EN_PATTERNS = [
+  [/^同一支手機最多同時候補 (\d+) 款$/, (m) => 'One mobile number can wait for at most ' + m[1] + ' items at a time'],
   [/^請填寫(.+)$/, (m) => 'Please enter ' + (EN[m[1]] || m[1])],
   [/^借用最多 (\d+) 天$/, (m) => 'Loans are limited to ' + m[1] + ' days'],
   [/^一張借用單最多 (\d+) 件$/, (m) => 'At most ' + m[1] + ' items per loan'],

@@ -44,5 +44,6 @@ function publicList_() {
     a.photoId = photo ? photo['照片編號'] : '';
     return a;
   });
-  return { items: items, unit: setting_('單位名稱') };
+  // 各款等待中的候補人數（只給人數，不給個資）
+  return { items: items, unit: setting_('單位名稱'), waits: waitCounts(readRows_(waitSheet_())) };
 }

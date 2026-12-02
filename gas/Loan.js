@@ -189,6 +189,7 @@ function dailyLoanCleanup() {
     voidExpiredLoans_(SYSTEM_ACTOR_);
     purgeExpiredVoids_(SYSTEM_ACTOR_);
     try { sendLoanReminders_(SYSTEM_ACTOR_); } catch (e) { console.error('提醒信排程失敗：' + (e && e.message)); }
+    checkWaitlistQuietly_(SYSTEM_ACTOR_);
     bumpDataVersion_();
   } finally {
     lock.releaseLock();
@@ -491,6 +492,7 @@ function loanReturn_(payload, actor) {
     caseOpen_({ type: 'ITEM', key: p.it['物品ID'], caseType: RETURN_CASE_TYPES[p.l.condition], description: '歸還時' + p.l.condition + '：' + p.l.note,
       source: '借還', sourceId: p.d['明細編號'] }, actor);
   });
+  checkWaitlistQuietly_(actor);
   return loanGet_({ id: id });
 }
 
@@ -552,6 +554,7 @@ function loanVoid_(payload, actor) {
     writeRow_(dsh, d._row, applyChanges(d, { '狀態': DETAIL_VOID }, ['狀態'], actor.email, nowText).row);
   });
   writeLog_(actor, '借用申請作廢', '借用單', loan['借用單號'], r.before, r.after, reason, '網頁');
+  checkWaitlistQuietly_(actor);
   return { id: loan['借用單號'], keepDays: voidKeepDays(setting_('作廢保留天數')) };
 }
 
