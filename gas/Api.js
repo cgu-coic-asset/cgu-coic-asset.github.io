@@ -37,6 +37,11 @@ function actions_() {
     'case.list': { perm: 'case.open', handler: caseList_ },
     'case.open': { perm: 'case.open', write: true, handler: caseOpen_ },
     'case.close': { perm: 'case.close', write: true, handler: caseClose_ },
+    // 處理方式、裁定欄位、附件（Admin），L04 列印用
+    'case.get': { perm: 'case.open', handler: caseGet_ },
+    'case.update': { perm: 'case.open', write: true, handler: caseUpdate_ },
+    'case.attach': { perm: 'case.open', write: true, handler: caseAttach_ },
+    'case.file': { perm: 'case.open', handler: caseFile_ },
     // 借用 A：公開申請、以單號＋手機查詢
     'loan.apply': { perm: 'loan.apply', write: true, handler: loanApply_ },
     'loan.lookup': { perm: 'loan.apply', handler: loanLookup_ },

@@ -332,6 +332,8 @@ const routes = [
   { re: /^#\/inventory$/, view: viewInventory, perm: 'inventory.record' },
   { re: /^#\/inventory\/([^/]+)$/, view: viewBatch, perm: 'inventory.record' },
   { re: /^#\/cases$/, view: viewCases, perm: 'case.open' },
+  { re: /^#\/cases\/([^/]+)$/, view: viewCase, perm: 'case.open' },
+  { re: /^#\/cases\/([^/]+)\/l04$/, view: viewCaseL04, perm: 'case.open' },
   { re: /^#\/loans$/, view: viewLoans, perm: 'loan.manage' },
   { re: /^#\/temp$/, view: viewTempList, perm: 'loan.manage' },
   { re: /^#\/temp\/new$/, view: (v) => viewTempEdit(v, []), perm: 'loan.manage' },
@@ -2083,12 +2085,13 @@ function caseItemHtml(c, managers, withAsset) {
   const type = c['類型'];
   const link = withAsset && ASSET_TYPES[type] ? '<a href="#/asset/' + ASSET_TYPES[type].qr + '/' + encodeURIComponent(c['資產鍵']) + '">' + esc(ASSET_TYPES[type].label + ' ' + c['資產鍵']) + '</a>｜' : '';
   return '<li><div class="row chips"><span class="chip ' + (open ? 'bad' : 'ok') + '">' + esc(c['狀態']) + '</span><strong>' + esc(c['異常類型']) + '</strong>' +
-    (c['來源'] && c['來源'] !== '現場' ? '<span class="chip">' + esc(c['來源']) + '</span>' : '') + '</div>' +
+    (c['來源'] && c['來源'] !== '現場' ? '<span class="chip">' + esc(c['來源']) + '</span>' : '') + (c['處理方式'] ? '<span class="chip">' + esc(c['處理方式']) + '</span>' : '') + '</div>' +
     '<div class="meta">' + link + esc(c['案件編號']) + '｜' + esc(c['登記時間']) + ' ' + esc(managerLabel(c['登記人'], managers) || c['登記人']) + '</div>' +
     '<div>' + esc(c['說明']) + '</div>' +
     (open ? '' : '<div class="meta">結案：' + esc(c['處理結果']) + '｜' + esc(c['結案時間']) + ' ' + esc(managerLabel(c['結案人'], managers) || c['結案人']) +
       (c['結案說明'] ? '｜' + esc(c['結案說明']) : '') + '</div>') +
-    (open && can(state.me.role, 'case.close') ? '<div class="row" style="margin-top:6px"><button type="button" class="small primary" data-close="' + esc(c['案件編號']) + '" data-v="' + esc(c['版本']) + '">結案</button></div>' : '') + '</li>';
+    '<div class="row" style="margin-top:6px"><a class="btn small' + (open ? ' primary' : '') + '" href="#/cases/' + encodeURIComponent(c['案件編號']) + '">' +
+      (open ? (can(state.me.role, 'case.close') ? '處理／結案' : '處理方式與附件') : '查看／L04') + '</a></div></li>';
 }
 
 async function viewCases(view) {
@@ -2104,12 +2107,8 @@ async function viewCases(view) {
   const closed = data.cases.filter((c) => !isCaseOpen(c));
   view.innerHTML = '<h1>異常案件</h1><p class="meta muted">登記：在資產頁或盤點批次頁按「登記異常」，資產會自動停借。' +
     (can(state.me.role, 'case.close') ? '結案後解除停借（結果為報廢則改報廢）。' : '結案由 Super 執行。') + '</p>' +
-    '<div class="card"><h2>處理中（' + open.length + '）</h2><ul class="list">' + (open.map((c) => caseItemHtml(c, data.managers, true)).join('') || '<li class="muted">沒有處理中的案件。</li>') + '</ul></div>' +
+    '<div class="card"><h2>未結案（處理中、待裁定 ' + open.length + '）</h2><ul class="list">' + (open.map((c) => caseItemHtml(c, data.managers, true)).join('') || '<li class="muted">沒有處理中的案件。</li>') + '</ul></div>' +
     (closed.length ? '<details><summary>已結案（' + closed.length + '）</summary><div class="card"><ul class="list">' + closed.map((c) => caseItemHtml(c, data.managers, true)).join('') + '</ul></div></details>' : '');
-  view.querySelectorAll('[data-close]').forEach((btn) => {
-    const c = data.cases.find((x) => x['案件編號'] === btn.dataset.close);
-    btn.onclick = () => closeCaseDialog(c, () => viewCases(view));
-  });
 }
 
 /** 登記異常。preset：{ caseType, description, source, sourceId }。 */
@@ -2130,30 +2129,6 @@ function openCaseDialog(type, row, preset, done) {
       dlg.close();
       toast('已登記 ' + c['案件編號']);
       if (state.assets) delete state.assets[type];
-      done();
-    } catch (e) {
-      ev.target.disabled = false;
-      toast(e.message, true);
-    }
-  };
-}
-
-function closeCaseDialog(c, done) {
-  const dlg = $('#dialog');
-  const form = $('#dialogForm');
-  form.innerHTML = '<h2>結案 ' + esc(c['案件編號']) + '</h2><div class="meta">' + esc(c['異常類型']) + '｜' + esc(c['說明']) + '</div>' +
-    '<label for="cResult">處理結果</label><select id="cResult">' + CASE_RESULTS.map((r) => '<option>' + r + '</option>').join('') + '</select>' +
-    '<p class="meta muted">報廢：資產改為報廢。其他：這件沒有別的處理中案件時，停借改回在庫。</p>' +
-    '<label for="cNote">結案說明</label><textarea id="cNote" rows="2"></textarea>' +
-    '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button type="button" class="primary" id="cClose">結案</button></div>';
-  dlg.showModal();
-  $('#cClose').onclick = async (ev) => {
-    ev.target.disabled = true;
-    try {
-      await api('case.close', { id: c['案件編號'], version: c['版本'], result: $('#cResult').value, note: $('#cNote').value });
-      dlg.close();
-      toast('已結案');
-      if (state.assets) delete state.assets[c['類型']];
       done();
     } catch (e) {
       ev.target.disabled = false;
@@ -2644,7 +2619,7 @@ function l02Html(groups, meta) {
   const sign = '<p class="meta" style="margin-top:4mm">上列紀錄經與系統資料及原始憑證核對無誤。<span class="en" style="display:block">The records above have been checked against the system and the original signed documents.</span></p>' +
     '<div class="signs" style="grid-template-columns:1fr 1fr"><div>製表人 <span class="en">Prepared by</span>' + (meta.preparer ? '（' + esc(meta.preparer) + '）' : '') + '<span></span></div>' +
     '<div>日期 <span class="en">Date</span><span></span></div></div>';
-  const top = (sub) => '<div class="slip-head l02-head"><div class="slip-title"><h1>' + esc(meta.unit || '') + ' 儀器設備校內／校外借用記錄表' + (sub ? '<small>' + sub + '</small>' : '') +
+  const top = (sub) => '<div class="slip-head noqr"><div class="slip-title"><h1>' + esc(meta.unit || '') + ' 儀器設備校內／校外借用記錄表' + (sub ? '<small>' + sub + '</small>' : '') +
     '<span class="en">' + esc(EN[meta.unit] || '') + ' — Equipment On-/Off-Campus Loan Record</span></h1>' +
     '<div class="meta">記錄期間 <span class="en">Period</span>：<strong>' + period + '</strong>　輸出 <span class="en">Output</span>：<strong>' + esc(meta.outputId || '（預覽）') + '</strong></div></div>' +
     '<div class="slip-form">表單 COIC-L02<br>版本 2026.12<br>定期輸出</div></div>';
@@ -2966,6 +2941,143 @@ async function viewLoanL06(view, params) {
   if (!q) { view.innerHTML = '<div class="card"><p>這張單沒有續借申請。</p></div>'; return; }
   const items = data.details.filter((d) => d['狀態'] === DETAIL_OUT).map((d) => ({ 系所編號: d['系所內部編號'] || d.item['系所編號'], 名稱: d['名稱'], 規格: d.item['規格'] }));
   showL06(view, { loan: data.loan, request: Object.assign({}, q, { photos: q.photoIds.length }), items, unit: data.unit, units: data.units }, '#/loans/' + encodeURIComponent(params[0]));
+}
+
+// ----- 異常案件處理方式、裁定、L04（M2-17）-----
+
+async function viewCase(view, params) {
+  const id = params[0];
+  view.innerHTML = '<h1>異常案件 ' + esc(id) + '</h1><p class="muted">載入中…</p>';
+  let data;
+  try { data = await api('case.get', { id }); } catch (e) {
+    view.innerHTML = '<div class="card"><p>' + esc(e.message) + '</p></div><a class="btn" href="#/cases">回異常案件</a>';
+    return;
+  }
+  renderCase(view, data);
+}
+
+function renderCase(view, data) {
+  const c = data.case;
+  const id = c['案件編號'];
+  const open = isCaseOpen(c);
+  const a = data.asset;
+  const b = data.borrower;
+  const type = c['類型'];
+  const isSuper = can(state.me.role, 'case.close');
+  const needMethod = CASE_DAMAGE_TYPES.indexOf(c['異常類型']) !== -1 || !!c['處理方式'];
+  const kv = (k, v) => v ? '<tr><th>' + esc(k) + '</th><td>' + v + '</td></tr>' : '';
+  const inp = (key, label, value, type2) => '<label>' + label + '<input data-cf="' + key + '" type="' + (type2 || 'text') + '" value="' + esc(value || '') + '"' + (open ? '' : ' disabled') + '></label>';
+  view.innerHTML = '<div class="row spread"><h1>異常案件 ' + esc(id) + '</h1><span class="chip ' + (open ? 'bad' : 'ok') + '">' + esc(c['狀態']) + '</span></div>' +
+    '<div class="card"><table class="kv">' +
+    kv('資產', '<a href="#/asset/' + ASSET_TYPES[type].qr + '/' + encodeURIComponent(c['資產鍵']) + '">' + esc(ASSET_TYPES[type].label + ' ' + (a['系所編號'] || a['資產編號'] || a['材料編號'] || c['資產鍵'])) + '</a> ' +
+      esc(a['名稱'] || '') + (a['規格'] ? ' <span class="meta">' + esc(a['規格']) + '</span>' : '')) +
+    kv('異常類型', esc(c['異常類型'])) + kv('來源', esc(c['來源'] + (c['來源編號'] ? ' ' + c['來源編號'] : ''))) +
+    kv('借用人', b ? esc(b['借用人姓名'] + '（' + b['學號或職號'] + '）' + b['手機']) + '｜<a href="#/loans/' + encodeURIComponent(b['借用單號']) + '">' + esc(b['借用單號']) + '</a>' : '') +
+    kv('說明', esc(c['說明'])) + kv('登記', esc(c['登記時間'] + ' ' + (managerLabel(c['登記人'], data.managers) || c['登記人']))) +
+    (open ? '' : kv('結案', esc(c['處理結果'] + '｜' + c['結案時間'] + ' ' + (managerLabel(c['結案人'], data.managers) || c['結案人']) + (c['結案說明'] ? '｜' + c['結案說明'] : '')))) +
+    '</table><div class="row" style="margin-top:8px"><a class="btn" href="#/cases/' + encodeURIComponent(id) + '/l04">列印送審附件 L04</a></div></div>' +
+    (needMethod ? '<div class="card"><h2>處理方式與裁定</h2>' +
+      '<label>設備等級<select data-cf="level"' + (open ? '' : ' disabled') + '>' + [CASE_LEVEL_MAJOR, CASE_LEVEL_MINOR].map((x) => '<option' + (x === c['設備等級'] ? ' selected' : '') + '>' + x + '</option>').join('') + '</select></label>' +
+      '<div class="meta muted">預設：主要設備 → 送校裁定；耗材附件 → 賠償同規格品。選「送學院會議裁定」時案件為待裁定。三種都由 Super 結案。</div>' +
+      '<div class="row" style="margin:6px 0">' + CASE_METHODS.map((m) => '<label class="radio"><input type="radio" name="cMethod" value="' + m + '"' + (m === c['處理方式'] ? ' checked' : '') + (open ? '' : ' disabled') + '> ' + m + '</label>').join('') + '</div>' +
+      '<div class="fgrid tform" id="cFields"></div>' +
+      (open ? '<div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" class="primary" id="cSave">儲存</button></div>' : '') + '</div>' : '') +
+    '<div class="card"><h2>附件</h2><p class="meta muted">會議紀錄、核示文件、賠償品照片、簽好的 L04 等。</p><div class="row">' +
+    c.files.map((f, i) => '<button type="button" class="small" data-cfile="' + esc(f) + '">附件 ' + (i + 1) + '</button>').join('') +
+    '<button type="button" class="small" id="cUp">' + icon('upload', true) + ' 上傳</button><input type="file" id="cFile" accept="image/*,application/pdf" hidden></div></div>' +
+    (open && isSuper ? '<div class="card"><h2>結案（Super）</h2><label for="cResult">處理結果</label><select id="cResult">' + CASE_RESULTS.map((r) => '<option>' + r + '</option>').join('') + '</select>' +
+      '<p class="meta muted">報廢：資產改為報廢。其他：這件沒有別的未結案件時，停借改回在庫。</p><label for="cNote">結案說明</label><textarea id="cNote" rows="2"></textarea>' +
+      '<div id="cErr" class="meta" style="color:var(--bad);margin-top:6px"></div><div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" class="primary" id="cClose">結案</button></div></div>' : '') +
+    '<a class="btn" href="#/cases">回異常案件</a>';
+  const drawFields = () => {
+    if (!$('#cFields')) return;
+    const m = (view.querySelector('input[name=cMethod]:checked') || {}).value || '';
+    const cur = (k) => { const el = view.querySelector('[data-cf="' + k + '"]'); return el ? el.value : undefined; };
+    const val = (k, field) => cur(k) !== undefined ? cur(k) : c[field];
+    $('#cFields').innerHTML = m === CASE_METHOD_REPLACE ? inp('received', '收到的賠償品名規格', val('received', '收到品名規格')) :
+      m === CASE_METHOD_COLLEGE ? inp('meetingDate', '會議日期', val('meetingDate', '會議日期'), 'date') + inp('decision', '裁定結果', val('decision', '裁定結果')) :
+      m === CASE_METHOD_UNIV ? inp('refNo', '核示文號', val('refNo', '文號')) + inp('decision', '裁定結果', val('decision', '裁定結果')) : '<p class="meta muted">還沒選處理方式</p>';
+  };
+  drawFields();
+  view.querySelectorAll('input[name=cMethod]').forEach((r) => { r.onchange = drawFields; });
+  const collect = () => {
+    const out = { method: (view.querySelector('input[name=cMethod]:checked') || {}).value || '' };
+    view.querySelectorAll('[data-cf]').forEach((el) => { out[el.dataset.cf] = el.value; });
+    return out;
+  };
+  if ($('#cSave')) $('#cSave').onclick = async (ev) => {
+    ev.target.disabled = true;
+    try { const r = await api('case.update', Object.assign({ id, version: c['版本'] }, collect())); toast('已儲存'); renderCase(view, r); } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+  };
+  view.querySelectorAll('[data-cfile]').forEach((btn) => { btn.onclick = async () => { try { openBase64File(await api('case.file', { id, fileId: btn.dataset.cfile })); } catch (e) { toast(e.message, true); } }; });
+  $('#cUp').onclick = () => $('#cFile').click();
+  $('#cFile').onchange = async () => {
+    const file = $('#cFile').files[0];
+    $('#cFile').value = '';
+    if (!file) return;
+    try { toast('上傳中…'); const r = await uploadPicked(file, 'case.attach', { id }); toast('已上傳'); renderCase(view, r); } catch (e) { toast(e.message, true); }
+  };
+  if ($('#cClose')) $('#cClose').onclick = async (ev) => {
+    const fields = needMethod ? collect() : {};
+    const merged = Object.assign({}, c, needMethod ? { '處理方式': fields.method, '收到品名規格': fields.received !== undefined ? fields.received : c['收到品名規格'],
+      '會議日期': fields.meetingDate !== undefined ? fields.meetingDate : c['會議日期'], '文號': fields.refNo !== undefined ? fields.refNo : c['文號'],
+      '裁定結果': fields.decision !== undefined ? fields.decision : c['裁定結果'] } : {});
+    const errs = caseCloseErrors(merged, $('#cResult').value, c.files.length);
+    if (errs.length) { $('#cErr').innerHTML = errs.map(esc).join('<br>'); return; }
+    ev.target.disabled = true;
+    try {
+      await api('case.close', Object.assign({ id, version: c['版本'], result: $('#cResult').value, note: $('#cNote').value }, fields));
+      toast('已結案');
+      if (state.assets) delete state.assets[type];
+      viewCase(view, [id]);
+    } catch (e) { ev.target.disabled = false; $('#cErr').innerHTML = esc(e.message).replace(/；/g, '<br>'); }
+  };
+}
+
+async function viewCaseL04(view, params) {
+  view.innerHTML = '<p class="muted">載入中…</p>';
+  let data;
+  try { data = await api('case.get', { id: params[0] }); } catch (e) { view.innerHTML = '<div class="card"><p>' + esc(e.message) + '</p></div>'; return; }
+  view.innerHTML = l04Html(data) + '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">列印 L04</button>' +
+    '<a class="btn" href="#/cases/' + encodeURIComponent(params[0]) + '">回案件</a></div>';
+  $('#slipPrint').onclick = () => window.print();
+}
+
+/** L04 異常案件送審附件（一頁，中英並陳）。 */
+function l04Html(data) {
+  const c = data.case;
+  const a = data.asset;
+  const b = data.borrower;
+  const box = (on) => on ? '☑' : '☐';
+  const f = (label, value, wide) => '<div class="f' + (wide ? ' wide' : '') + '"><span class="k">' + label + '</span><span class="v">' + value + '</span></div>';
+  const typeMap = { '損壞': '損壞 Damaged', '遺失': '遺失 Lost', '數量短少': '缺件 Missing Parts', '其他': '其他 Other' };
+  const inv = a['資產編號'] ? a['資產編號'] + '（固定資產）' : a['材料編號'] ? a['材料編號'] + '（保管品）' : '—';
+  return '<div class="slip"><div class="slip-page"><div class="slip-head noqr"><div class="slip-title"><h1>' + esc(data.unit || '') + ' 異常案件送審附件' +
+    '<span class="en">' + esc(EN[data.unit] || '') + ' — Damage / Loss Report</span></h1>' +
+    '<div class="meta">案件編號 <span class="en">Case No.</span>：<strong class="slip-id">' + esc(c['案件編號']) + '</strong>　來源 <span class="en">Source</span>：' +
+    esc(c['來源'] + (b ? ' 借用單 ' + b['借用單號'] : c['來源編號'] ? ' ' + c['來源編號'] : '')) + '　登記日期：' + esc(String(c['登記時間']).slice(0, 10)) + '</div></div>' +
+    '<div class="slip-form">表單 COIC-L04<br>版本 2026.12</div></div>' +
+    '<h2 class="slip-h">一、設備資料 <span class="en">Equipment</span></h2><div class="slip-info">' +
+    f('系所編號 <span class="en">Equip. No.</span>', esc(a['系所編號'] || '—')) + f('財產編號 <span class="en">Inventory No.</span>', esc(inv)) +
+    f('名稱／規格 <span class="en">Item</span>', esc(a['名稱'] || '') + (a['規格'] ? '（' + esc(a['規格']) + '）' : ''), true) +
+    f('設備等級 <span class="en">Category</span>', box(c['設備等級'] === CASE_LEVEL_MAJOR) + ' 主要設備 Major　' + box(c['設備等級'] === CASE_LEVEL_MINOR) + ' 耗材附件 Consumable', true) +
+    (b ? f(bi('借用人姓名'), esc(b['借用人姓名'] + '（' + b['學號或職號'] + '）')) + f('手機 <span class="en">Mobile</span>', esc(b['手機'])) : '') + '</div>' +
+    '<h2 class="slip-h">二、事件說明 <span class="en">Incident</span></h2><div class="slip-info">' +
+    f('類型 <span class="en">Type</span>', ['損壞', '遺失', '數量短少', '其他'].map((t) => box(c['異常類型'] === t || (t === '其他' && !typeMap[c['異常類型']])) + ' ' + typeMap[t]).join('　') +
+      (typeMap[c['異常類型']] ? '' : '（' + esc(c['異常類型']) + '）'), true) +
+    f('發生時間 <span class="en">When</span>', '') + f('發生地點 <span class="en">Where</span>', '') +
+    f('經過 <span class="en">Description</span>', esc(c['說明']) + '<br><br><br>', true) + '</div>' +
+    (b ? '<h2 class="slip-h">三、借用人聲明 <span class="en">Borrower\'s Statement</span></h2><p class="meta">本人確認以上所述屬實，並同意依裁定結果辦理賠償或修復。' +
+      '<span class="en" style="display:block">I confirm the above is true and agree to compensate or repair as decided.</span></p>' +
+      '<div class="signs" style="grid-template-columns:1fr"><div>借用人簽名／日期 <span class="en">Borrower / Date</span><span></span></div></div>' : '') +
+    '<h2 class="slip-h">' + (b ? '四' : '三') + '、處理方式與裁定（系辦填寫） <span class="en">Handling &amp; Decision (Office Use)</span></h2><div class="slip-info">' +
+    f('處理方式 <span class="en">Handling</span>', box(c['處理方式'] === CASE_METHOD_REPLACE) + ' 賠償同規格品（耗材、附件）<span class="en">Replace with same specification</span>　收到品名規格：' +
+      esc(c['收到品名規格'] || '＿＿＿＿＿＿') + '<br>' + box(c['處理方式'] === CASE_METHOD_COLLEGE) + ' 送學院會議討論後裁定 <span class="en">Decided by college meeting</span>　會議日期：' +
+      esc(c['會議日期'] || '＿＿＿＿') + '<br>' + box(c['處理方式'] === CASE_METHOD_UNIV) + ' 經核示送校裁定（主要設備）<span class="en">Referred to the university</span>', true) +
+    f('裁定結果 <span class="en">Decision</span>', esc(c['裁定結果'] || ''), true) + f('文號 <span class="en">Ref. No.</span>', esc(c['文號'] || '')) +
+    f('結案日期 <span class="en">Closed</span>', esc(String(c['結案時間'] || '').slice(0, 10))) + '</div>' +
+    '<div class="signs" style="margin-top:4mm"><div>經辦 <span class="en">Staff</span><span></span></div><div>經管人 <span class="en">Equipment Manager</span><span></span></div></div>' +
+    '<p class="meta slip-terms">會議紀錄或核示文件請上傳到系統案件 ' + esc(c['案件編號']) + '；三種處理方式都由 Super 在系統結案。結案前借用人列在未歸還清單。</p></div></div>';
 }
 
 // ----- 借用管理（借用 A）-----

@@ -44,3 +44,23 @@ test('清單借用篩選：借出中、逾期', () => {
   assert.deepStrictEqual(filterAssets('ITEM', rows, { '借用': '借出中' }, '', {}, info).map((r) => r['物品ID']), ['I1', 'I2']);
   assert.deepStrictEqual(filterAssets('ITEM', rows, { '借用': '逾期' }, '', {}, info).map((r) => r['物品ID']), ['I1']);
 });
+
+test('處理方式：依設備等級帶預設、學院會議為待裁定', () => {
+  const C = require('./cases.js');
+  assert.strictEqual(C.defaultCaseMethod('損壞', '主要設備'), '送校裁定');
+  assert.strictEqual(C.defaultCaseMethod('數量短少', '耗材附件'), '賠償同規格品');
+  assert.strictEqual(C.defaultCaseMethod('標籤不符', '主要設備'), '');
+  assert.strictEqual(C.caseStatusFor('送學院會議裁定'), '待裁定');
+  assert.strictEqual(C.isCaseOpen({ '狀態': '待裁定' }), true);
+  assert.strictEqual(C.isCaseOpen({ '狀態': '已結案' }), false);
+  assert.strictEqual(C.caseLoanId({ '來源': '借還', '來源編號': 'L20261120-02-03' }), 'L20261120-02');
+});
+
+test('結案檢查依處理方式', () => {
+  const C = require('./cases.js');
+  assert.deepStrictEqual(C.caseCloseErrors({ '處理方式': '賠償同規格品' }, '已賠償', 0), ['請填收到的賠償品名規格']);
+  assert.strictEqual(C.caseCloseErrors({ '處理方式': '送學院會議裁定', '會議日期': '2027-03-10' }, '已賠償', 0).length, 2);
+  assert.strictEqual(C.caseCloseErrors({ '處理方式': '送校裁定', '文號': '1160001', '裁定結果': '賠 3000 元' }, '已賠償', 1).length, 0);
+  assert.strictEqual(C.caseCloseErrors({ '處理方式': '' }, '找到／確認無誤', 0).length, 0);
+  assert.strictEqual(C.caseCloseErrors({}, 'x', 0).length, 1);
+});

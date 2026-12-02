@@ -412,7 +412,7 @@ details.card > summary { cursor: pointer; }
 .mailbox pre { white-space: pre-wrap; word-break: break-word; font-size: .8rem; background: var(--chip); padding: 8px; border-radius: 8px; margin: 8px 0 0; }
 
 /* 借用記錄表 L02 */
-.l02 .slip-head.l02-head { grid-template-columns: 1fr auto; }
+.slip-head.noqr { grid-template-columns: 1fr auto; }
 .l02 .grid-table { font-size: .78rem; }
 .l02 .grid-table th { background: var(--chip); }
 .l02-asset th { font-weight: 600; }
