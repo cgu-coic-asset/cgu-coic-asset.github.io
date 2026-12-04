@@ -22,6 +22,8 @@ const EN = {
   '沒有符合的設備。': 'No matching equipment.', '目前沒有開放借用的設備。': 'No equipment is open for loan right now.',
   '已選 {0} 件': '{0} selected', '申請借用': 'Apply', '請先選要借的件數': 'Choose at least one item first',
   '載入中…': 'Loading…',
+  '等比較久，系統可能剛更新或忙碌中。': 'This is taking a while. The system may have just been updated or is busy.', '重試': 'Retry',
+  '系統等太久沒有回應，請稍後按「重試」': 'The system took too long to respond. Please tap “Retry” later.',
   '管理者與保管人請按右上角登入。': 'Staff and custodians: sign in at the top right.',
   '您的帳號尚未開通，請聯絡系辦。': 'Your account is not activated yet. Please contact the department office.',
   固定資產: 'Fixed asset', 保管品: 'Custody item', 無帳耗材附件: 'Accessory / consumable', 系所物品: 'Department item',

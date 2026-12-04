@@ -78,8 +78,10 @@ const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'clearance.data', 'c
 async function api(action, payload, opts) {
   if (state.token && Date.now() / 1000 > state.tokenExp - 60) signedOut('登入已過期，請重新登入');
   if (!READ_ACTIONS.has(action)) clearViewCache();
-  const ctrl = opts && opts.timeout && window.AbortController ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), opts.timeout) : null;
+  // 讀取一律有上限，不會永遠停在「載入中」；寫入不設（中途放棄反而不知道有沒有寫進去）
+  const limit = (opts && opts.timeout) || (READ_ACTIONS.has(action) ? (action === 'batch' ? READ_TIMEOUT_MS * 2 : READ_TIMEOUT_MS) : 0);
+  const ctrl = limit && window.AbortController ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), limit) : null;
   let res, r;
   try {
     res = await fetch(state.config.apiUrl, {
@@ -89,7 +91,7 @@ async function api(action, payload, opts) {
     });
     r = await res.json();
   } catch (e) {
-    if (e && e.name === 'AbortError') throw new ApiError('TIMEOUT', '等太久沒有回應');
+    if (e && e.name === 'AbortError') throw new ApiError('TIMEOUT', '系統等太久沒有回應，請稍後按「重試」');
     if (res && !res.ok) throw new ApiError('INTERNAL', '伺服器暫時無法回應（' + res.status + '）');
     throw new ApiError('NETWORK', '無法連線，請確認網路後再試');
   } finally {
@@ -106,6 +108,8 @@ async function api(action, payload, opts) {
 
 // ---------- 畫面快取：看過的頁面先顯示上次的資料，背景再抓新的 ----------
 
+const READ_TIMEOUT_MS = 60000;
+const PREFETCH_WAIT_MS = 15000; // 頁面等預先載入最多這麼久，之後自己抓
 const viewCache = new Map();
 const viewInflight = new Map();
 let viewCacheGen = 0;
@@ -148,7 +152,10 @@ async function apiView(action, payload, rerun, opts) {
   }
   // 預先載入正在抓這一份：等它，不重複發請求
   if (viewInflight.has(key)) {
-    try { return JSON.parse(await viewInflight.get(key)); } catch (e) { /* 預先載入失敗就自己抓 */ }
+    try {
+      const json = await Promise.race([viewInflight.get(key), new Promise((_, reject) => setTimeout(() => reject(new Error('wait')), PREFETCH_WAIT_MS))]);
+      return JSON.parse(json);
+    } catch (e) { /* 預先載入失敗或太久就自己抓 */ }
   }
   const d = await api(action, payload);
   remember(JSON.stringify(d));
@@ -377,6 +384,7 @@ function render() {
   stopScanner();
   // 每次換頁加一；非同步載入完成時若已換到別頁（例：連續掃好幾張貼紙），舊的結果不畫，避免蓋掉新的頁面
   state.viewSeq = (state.viewSeq || 0) + 1;
+  watchLoading(state.viewSeq);
   const hash = location.hash || '#/';
   const view = $('#view');
   renderChrome(hash);
@@ -397,6 +405,28 @@ function render() {
   }
   view.innerHTML = '<div class="card center"><h2>找不到這個網址</h2><p class="muted">請確認網址或 QR 貼紙是否正確。</p>' +
     '<a class="btn primary" href="#/">回首頁</a></div>';
+}
+
+/**
+ * 保護：換頁 20 秒後畫面還停在「載入中…」，就在下面加提示與「重試」按鈕（任何頁面都適用）。
+ * 原因多半是系統剛部署或忙碌，重試會重新抓。
+ */
+function watchLoading(seq) {
+  const check = () => {
+    if (seq !== state.viewSeq) return;
+    const view = $('#view');
+    if (!view || view.querySelector('#loadRetry')) return;
+    const p = view.querySelector('p.muted');
+    const loading = p && /載入中|Loading/.test(p.textContent);
+    // 讀取逾時後，頁面會換成錯誤訊息，這時也補上重試按鈕
+    const timedOut = view.textContent.indexOf(t('系統等太久沒有回應，請稍後按「重試」')) !== -1;
+    if (!loading && !timedOut) return;
+    view.insertAdjacentHTML('beforeend', '<div class="card" id="loadRetry">' + (loading ? '<p>' + t('等比較久，系統可能剛更新或忙碌中。') + '</p>' : '') +
+      '<button type="button" class="primary">' + t('重試') + '</button></div>');
+    $('#loadRetry button').onclick = () => { clearViewCache(); if (state.assets) state.assets = {}; render(); };
+  };
+  // 20 秒還在載入；預先載入 15 秒＋讀取 60 秒後可能逾時，再查兩次
+  [20000, 80000, 140000].forEach((ms) => setTimeout(check, ms));
 }
 
 // ---------- 頁面 ----------
