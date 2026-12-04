@@ -54,6 +54,7 @@ function actions_() {
     // 借用 A：公開申請、以單號＋手機查詢
     'loan.apply': { perm: 'loan.apply', write: true, handler: loanApply_ },
     'loan.lookup': { perm: 'loan.apply', handler: loanLookup_ },
+    'loan.find': { perm: 'loan.apply', write: false, handler: loanFind_ },
     'loan.list': { perm: 'loan.manage', handler: loanList_ },
     'loan.reminders': { perm: 'loan.manage', handler: loanReminders_ },
     'loan.get': { perm: 'loan.manage', handler: loanGet_ },

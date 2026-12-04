@@ -450,6 +450,19 @@ function isApprovalPending(loan) {
   return loan['狀態'] === LOAN_OUT && loan['主管已簽'] === SIGN_NO;
 }
 
+/**
+ * 借用人查詢時，現在該拿哪張單去簽（掉了可以重印；管理員處理完就不給）：
+ * 'L01'：申請中，或已借出但主管還沒補簽；'L06'：續借申請中（還沒核准）；'RENEW'：借出中、沒有待簽的（可申請續借）；''：已結束。
+ */
+function applicantStep(loan, renewPending) {
+  if (!loan) return '';
+  if (loan['狀態'] === LOAN_APPLIED) return 'L01';
+  if (loan['狀態'] !== LOAN_OUT) return '';
+  if (isApprovalPending(loan)) return 'L01';
+  if (renewPending) return 'L06';
+  return 'RENEW';
+}
+
 /** 補簽期限已過還沒補簽（當逾期處理）。 */
 function isApprovalLate(loan, today) {
   return isApprovalPending(loan) && !!normalizeDate(loan['補簽期限']) && loan['補簽期限'] < today;
@@ -553,6 +566,7 @@ function managerDigestMail(sections, today, siteUrl) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
+    applicantStep,
     isLoanOverdue, loanReminders,
     SLIP_INLINE_MAX, SLIP_ROWS_PER_PAGE, loanItemSummary, loanSlipPages,
     DUE_REMIND_DAYS, SIGN_REMIND_DAYS, dueRemindDays, dueReminderTargets, signReminderTargets, borrowerDueMail, borrowerSignMail, managerDigestMail,

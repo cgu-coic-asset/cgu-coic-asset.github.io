@@ -198,7 +198,8 @@ function dailyLoanCleanup() {
 
 /** 依單號＋手機查自己的借用單（重新列印用）。手機只比對數字。 */
 function loanLookup_(payload) {
-  const id = String(payload.id || '').trim().toUpperCase();
+  // 續借後的單號（-R1）也能查：用原單號
+  const id = baseLoanId(String(payload.id || '').trim().toUpperCase());
   const phone = String(payload.phone || '').replace(/\D/g, '');
   const loan = readRows_(loanSheet_()).find(function (r) { return r['借用單號'] === id; });
   if (!loan || !phone || String(loan['手機']).replace(/\D/g, '') !== phone || loan['已遮蔽'] === '是') {
@@ -211,7 +212,48 @@ function loanLookup_(payload) {
   });
   const out = loanForApplicant(loan, details);
   out.group = loanGroupIds_(loan);
+  // 現在該印哪張（L01／L06），管理員處理完的不給；續借申請中附上 L06 要的資料
+  const pending = loan['狀態'] === LOAN_OUT ? pendingRenew_(loan) : null;
+  out.step = applicantStep(loan, !!pending);
+  out.currentCert = currentCertId(loan);
   return { loan: out, unit: setting_('單位名稱'), units: loadUnits_() };
+}
+
+var LOAN_FIND_TRIES = 10; // 同一學號每小時最多查幾次對不上的，避免用學號猜手機
+
+/**
+ * 忘了單號：用學號（職號）＋申請時的手機找自己還沒結束的借用單。payload：{ sid, phone }。
+ * 回傳 { loans: [{ 借用單號, 狀態, 申請時間, 預計借出日, 預計歸還日, items: [名稱], step }] }；只給這些，不含其他個資。
+ */
+function loanFind_(payload) {
+  const sid = normalizeStudentId(payload.sid);
+  const phone = String(payload.phone || '').replace(/\D/g, '');
+  if (!sid || phone.length < 8) throw new AppError('BAD_REQUEST', '請填學號（職號）與申請時的手機');
+  const cache = CacheService.getScriptCache();
+  const key = 'lf:' + md5Hex_(sid);
+  const tries = parseInt(cache.get(key) || '0', 10);
+  if (tries >= LOAN_FIND_TRIES) throw new AppError('BAD_REQUEST', '查詢太多次，請一小時後再試或洽系辦');
+  const mine = readRows_(loanSheet_()).filter(function (l) {
+    return normalizeStudentId(l['學號或職號']) === sid && String(l['手機']).replace(/\D/g, '') === phone &&
+      l['已遮蔽'] !== '是' && LOAN_OPEN_STATES.indexOf(l['狀態']) !== -1;
+  });
+  if (!mine.length) {
+    cache.put(key, String(tries + 1), 3600);
+    throw new AppError('NOT_FOUND', '找不到進行中的借用單，請確認學號與手機（已歸還或作廢的單不會列出）');
+  }
+  const names = {};
+  readRows_(loanDetailSheet_()).forEach(function (d) {
+    if (d['狀態'] === DETAIL_VOID) return;
+    (names[d['借用單號']] = names[d['借用單號']] || []).push(d['名稱']);
+  });
+  return {
+    loans: mine.map(function (l) {
+      return {
+        '借用單號': l['借用單號'], '狀態': l['狀態'], '申請時間': l['申請時間'], '預計借出日': l['預計借出日'], '預計歸還日': l['預計歸還日'],
+        items: names[l['借用單號']] || [], step: applicantStep(l, l['狀態'] === LOAN_OUT && !!pendingRenew_(l)),
+      };
+    }).reverse(),
+  };
 }
 
 /** 同一次申請拆成的各張單號（沒有拆單就只有自己）。 */

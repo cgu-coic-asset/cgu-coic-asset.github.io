@@ -223,3 +223,13 @@ test('補簽提醒與每日彙整', () => {
   const d = L.borrowerDueMail({ '借用單號': 'L1', '借用人姓名': '王', '預計歸還日': '2026-12-05' }, [{ '系所內部編號': 'CB-001', '名稱': 'x' }], '2026-12-02');
   assert.ok(/3 天後/.test(d.body) && /in 3 days/.test(d.body));
 });
+
+test('借用人現在該印哪張：申請中與待補簽 L01、續借申請中 L06、借出中可續借、結束的不給', () => {
+  const { applicantStep } = require('./loan.js');
+  assert.strictEqual(applicantStep({ '狀態': '申請中' }, false), 'L01');
+  assert.strictEqual(applicantStep({ '狀態': '借出中', '主管已簽': '否' }, false), 'L01');
+  assert.strictEqual(applicantStep({ '狀態': '借出中', '主管已簽': '是' }, true), 'L06');
+  assert.strictEqual(applicantStep({ '狀態': '借出中', '主管已簽': '是' }, false), 'RENEW');
+  assert.strictEqual(applicantStep({ '狀態': '已歸還' }, false), '');
+  assert.strictEqual(applicantStep({ '狀態': '已作廢' }, true), '');
+});

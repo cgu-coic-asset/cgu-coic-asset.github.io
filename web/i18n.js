@@ -68,6 +68,18 @@ const EN = {
   '（物品屬於不同保管單位，分成 {0} 張，每張各找一位主管簽名）': ' (items belong to different custodial units, so there are {0} forms, each signed by that unit’s head)',
   '。請按「列印借用單」印出或存成 PDF，簽好後帶到系辦借出。之後可用單號與手機在「查詢借用單」再印一次。': '. Tap “Print” to print or save as PDF, get it signed and bring it to the office. You can reprint it later with the loan number and your mobile number.',
   列印借用單: 'Print', 回可借設備: 'Back to equipment', 查詢借用單: 'Look up a loan',
+  // 查詢借用單：用學號找、依進度重印
+  用單號查: 'By loan number', '單子掉了、忘了單號': 'Lost the form / forgot the number',
+  '用申請時填的學號（職號）與手機，列出您還沒結束的借用單，可重印需要簽名的單子。': 'Enter the ID and mobile number you used when applying to list your open loans and reprint any form that still needs signatures.',
+  您進行中的借用單: 'Your open loans', 借用期間: 'Loan period', 回查詢: 'Back to lookup', 借用單: 'Loan', 查看: 'View',
+  '重印借用申請單（L01）': 'Reprint application form (L01)', '重印續借申請單（L06）': 'Reprint extension form (L06)', '查看／申請續借': 'View / request extension',
+  '已借出，但還缺主管簽名：請重印這張找主管簽名後交到系辦。': 'Checked out, but the unit head has not signed yet: reprint this form, get it signed and hand it in at the office.',
+  '申請中：請重印這張找老師與主管簽名，再帶到系辦借出。': 'Applied: reprint this form, get it signed by your advisor and the unit head, then bring it to the office.',
+  '借用證明由系辦借出時印給您；遺失請洽系辦。要延長借用請按「申請續借」。': 'The loan certificate is printed by the office at checkout; if lost, please contact the office. To extend, tap “Request extension”.',
+  '這張單已經結束。': 'This loan is closed.',
+  '請填學號（職號）與申請時的手機': 'Please enter your ID and the mobile number you used when applying',
+  '查詢太多次，請一小時後再試或洽系辦': 'Too many attempts. Please try again in an hour or contact the office.',
+  '找不到進行中的借用單，請確認學號與手機（已歸還或作廢的單不會列出）': 'No open loans found. Please check your ID and mobile number (returned or cancelled loans are not listed).',
   '借用單號（例 L20261116-01）': 'Loan number (e.g. L20261116-01)', '申請時填的手機': 'Mobile number used when applying', 查詢: 'Look up',
   // 公開資產頁、掃描
   類型: 'Type', 編號: 'Number', 規格: 'Model', 單位: 'Unit', '（未編號）': '(no number)', 代表照片: 'Photo',

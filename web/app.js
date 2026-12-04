@@ -68,7 +68,7 @@ class ApiError extends Error {
 /** 只讀取的動作；其他動作（寫入）送出前清掉畫面快取。 */
 const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'clearance.data', 'case.get', 'case.file', 'renew.info', 'renew.file', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
   'asset.list', 'asset.get', 'photo.list', 'photo.get', 'fixed.records', 'managed.overview', 'selfcheck.data', 'loan.list', 'loan.get',
-  'loan.reminders', 'loan.lookup', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
+  'loan.reminders', 'loan.lookup', 'loan.find', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
   'system.status', 'system.alerts', 'handover.status', 'handover.preview', 'handover.download', 'import.current']);
 
 /**
@@ -345,6 +345,7 @@ const routes = [
   { re: /^#\/public$/, view: viewPublicList },
   { re: /^#\/apply$/, view: viewApply },
   { re: /^#\/loan$/, view: viewLoanLookup },
+  { re: /^#\/loan\/([^/]+)$/, view: viewApplicantLoan },
   { re: /^#\/wait$/, view: viewWaitForm },
   { re: /^#\/renew\/([^/]+)$/, view: viewRenew },
   { re: /^#\/waitlist$/, view: viewWaitlist, perm: 'loan.manage' },
@@ -749,27 +750,84 @@ async function viewApply(view) {
   };
 }
 
+/**
+ * 借用人查詢：有單號用單號＋手機；單子掉了、忘了單號用學號（職號）＋手機列出自己進行中的單。
+ * 只在還需要簽名時給單子重印（見 applicantStep）：申請中或待補主管簽名 → L01；續借申請中 → L06（到續借頁印）；
+ * 借出中 → 應還日與申請續借；結束的只看狀態。
+ */
 function viewLoanLookup(view) {
-  view.innerHTML = '<h1>' + t('查詢借用單') + '</h1><form class="card" id="lkForm"><label for="lkId">' + t('借用單號（例 L20261116-01）') + '</label><input id="lkId" autocapitalize="characters">' +
+  const byId = storeGet('loan.lookupMode') !== 'sid';
+  view.innerHTML = '<h1>' + t('查詢借用單') + '</h1>' +
+    '<div class="tabs"><button type="button" data-mode="id" class="' + (byId ? 'on' : '') + '">' + t('用單號查') + '</button>' +
+    '<button type="button" data-mode="sid" class="' + (byId ? '' : 'on') + '">' + t('單子掉了、忘了單號') + '</button></div>' +
+    '<form class="card" id="lkForm">' +
+    (byId ? '<label for="lkId">' + t('借用單號（例 L20261116-01）') + '</label><input id="lkId" autocapitalize="characters">'
+      : '<p class="meta">' + t('用申請時填的學號（職號）與手機，列出您還沒結束的借用單，可重印需要簽名的單子。') + '</p>' +
+        '<label for="lkSid">' + t('學號或職號') + '</label><input id="lkSid" autocapitalize="characters" autocomplete="off">') +
     '<label for="lkPhone">' + t('申請時填的手機') + '</label><input id="lkPhone" type="tel">' +
     '<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="primary" type="submit">' + t('查詢') + '</button></div></form>' +
-    '<a class="btn" href="#/public">' + t('回可借設備') + '</a>';
-  if (state.lookupId) $('#lkId').value = state.lookupId;
+    '<div id="lkList"></div><a class="btn" href="#/public">' + t('回可借設備') + '</a>';
+  view.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => { storeSet('loan.lookupMode', b.dataset.mode); viewLoanLookup(view); }; });
+  if (byId && state.lookupId) $('#lkId').value = state.lookupId;
+  if (state.renewPhone) $('#lkPhone').value = state.renewPhone;
   $('#lkForm').onsubmit = async (ev) => {
     ev.preventDefault();
+    const phone = $('#lkPhone').value;
     try {
-      const phone = $('#lkPhone').value;
-      const data = await api('loan.lookup', { id: $('#lkId').value, phone });
-      renderLoanSlip(view, data, false);
-      if (data.loan['狀態'] === LOAN_OUT) {
-        state.renewPhone = phone;
-        view.insertAdjacentHTML('afterbegin', '<div class="card no-print"><div class="row spread"><span>' + esc(t('應還日期')) + ' <strong>' + esc(data.loan['預計歸還日']) + '</strong></span>' +
-          '<a class="btn primary" href="#/renew/' + encodeURIComponent(data.loan['借用單號']) + '">' + esc(t('申請續借')) + '</a></div></div>');
-      }
+      if (byId) { await openApplicantLoan($('#lkId').value, phone); return; }
+      const data = await api('loan.find', { sid: $('#lkSid').value, phone });
+      state.renewPhone = phone;
+      $('#lkList').innerHTML = '<div class="card"><h2>' + t('您進行中的借用單') + '</h2><ul class="list">' + data.loans.map((l) =>
+        '<li><strong>' + esc(l['借用單號']) + '</strong> <span class="chip">' + esc(t(l['狀態'])) + '</span>' +
+        '<div class="meta">' + esc(l.items.join('、')) + '</div><div class="meta">' + esc(t('借用期間')) + ' ' + esc(l['預計借出日']) + ' ～ ' + esc(l['預計歸還日']) + '</div>' +
+        '<div class="row" style="margin-top:6px"><button type="button" class="small primary" data-open="' + esc(l['借用單號']) + '">' + esc(stepLabel(l.step)) + '</button></div></li>').join('') +
+        '</ul></div>';
+      $('#lkList').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => openApplicantLoan(b.dataset.open, phone).catch((e) => toast(tMsg(e.message), true)); });
     } catch (e) {
       toast(tMsg(e.message), true);
     }
   };
+}
+
+function stepLabel(step) {
+  return step === 'L01' ? t('重印借用申請單（L01）') : step === 'L06' ? t('重印續借申請單（L06）') : step === 'RENEW' ? t('查看／申請續借') : t('查看');
+}
+
+/** 先確認單號與手機對得上，再換到這張單的網址（「回查詢」才回得去）。 */
+async function openApplicantLoan(id, phone) {
+  const data = await api('loan.lookup', { id, phone });
+  state.renewPhone = phone;
+  state.applicantLoan = data;
+  location.hash = '#/loan/' + encodeURIComponent(data.loan['借用單號']);
+}
+
+/** 一張單（借用人）：依進度給該簽的單子，或狀態與續借。沒有手機（直接開網址）就回查詢頁。 */
+async function viewApplicantLoan(view, params) {
+  const id = String(params[0] || '').toUpperCase();
+  let data = state.applicantLoan && state.applicantLoan.loan['借用單號'] === id ? state.applicantLoan : null;
+  if (!data) {
+    if (!state.renewPhone) { state.lookupId = id; storeSet('loan.lookupMode', 'id'); location.replace('#/loan'); return; }
+    try { data = await api('loan.lookup', { id, phone: state.renewPhone }); } catch (e) {
+      state.lookupId = id; storeSet('loan.lookupMode', 'id'); toast(tMsg(e.message), true); location.replace('#/loan'); return;
+    }
+  }
+  state.applicantLoan = null;
+  const l = data.loan;
+  // 換掉這一頁的網址，按返回才會回查詢頁、不會又被轉回續借頁
+  if (l.step === 'L06') { location.replace('#/renew/' + encodeURIComponent(l.currentCert || l['借用單號'])); return; }
+  if (l.step === 'L01') {
+    renderLoanSlip(view, data, false, '#/loan', t('回查詢'));
+    view.insertAdjacentHTML('afterbegin', '<div class="card no-print"><strong>' + esc(l['狀態'] === LOAN_OUT ? t('已借出，但還缺主管簽名：請重印這張找主管簽名後交到系辦。') :
+      t('申請中：請重印這張找老師與主管簽名，再帶到系辦借出。')) + '</strong></div>');
+    return;
+  }
+  // 管理員已處理（借出、歸還、作廢）：不再給申請單，只看狀態
+  view.innerHTML = '<h1>' + t('借用單') + ' ' + esc(l['借用單號']) + '</h1><div class="card"><div class="row spread"><span class="chip">' + esc(t(l['狀態'])) + '</span>' +
+    (l.step === 'RENEW' ? '<span>' + esc(t('應還日期')) + ' <strong>' + esc(l['預計歸還日']) + '</strong></span>' : '') + '</div>' +
+    '<ul class="list">' + (l.details || []).map((d) => '<li>' + esc(d['名稱']) + ' <span class="meta">' + esc(d['系所編號'] || '') + '</span></li>').join('') + '</ul>' +
+    '<p class="meta">' + esc(l.step === 'RENEW' ? t('借用證明由系辦借出時印給您；遺失請洽系辦。要延長借用請按「申請續借」。') : t('這張單已經結束。')) + '</p>' +
+    '<div class="row">' + (l.step === 'RENEW' ? '<a class="btn primary" href="#/renew/' + encodeURIComponent(l.currentCert || l['借用單號']) + '">' + esc(t('申請續借')) + '</a>' : '') +
+    '<a class="btn" href="#/loan">' + esc(t('回查詢')) + '</a></div></div>';
 }
 
 /**
