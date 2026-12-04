@@ -5,6 +5,9 @@
 
 var FR_EVENTS = ['借用', '送修'];
 var FR_REASONS = ['上課', '實驗', '維修', '其他'];
+/** 借用可選的原因；送修的原因固定「維修」（學校表單的原因欄，不另外選，避免和事件重複）。 */
+var FR_REPAIR_REASON = '維修';
+var FR_LOAN_REASONS = ['上課', '實驗', '其他'];
 var FR_PLACES = ['校內', '校外'];
 var FR_CONDITIONS = ['正常', '故障'];
 var FR_OPEN = '進行中';
@@ -54,7 +57,8 @@ function validateFixedRecord(input, isNew) {
     if (FR_EVENTS.indexOf(data['事件']) === -1) errors.push('請選事件：借用或送修');
   }
   data['借用部門或廠商'] = text('借用部門或廠商', 100);
-  data['原因'] = text('原因', 10);
+  const event = isNew ? data['事件'] : text('事件', 10);
+  data['原因'] = event === '送修' ? FR_REPAIR_REASON : text('原因', 10);
   data['地點'] = text('地點', 10);
   data['預計開始'] = frDate_(src['預計開始']);
   data['預計結束'] = frDate_(src['預計結束']);
@@ -62,7 +66,8 @@ function validateFixedRecord(input, isNew) {
   data['經辦'] = text('經辦', 50);
   data['備註'] = text('備註', 300);
   if (!data['借用部門或廠商']) errors.push(data['事件'] === '送修' ? '請填維修廠商' : '請填借用部門');
-  if (FR_REASONS.indexOf(data['原因']) === -1) errors.push('請選原因');
+  // 借用不能選維修（要送修請改用送修）；舊資料已是借用＋維修的照舊可存
+  if (FR_REASONS.indexOf(data['原因']) === -1 || (isNew && event === '借用' && data['原因'] === FR_REPAIR_REASON)) errors.push('請選原因');
   if (FR_PLACES.indexOf(data['地點']) === -1) errors.push('請選地點：校內或校外');
   if (!data['預計開始']) errors.push('請填預計開始日');
   if (data['預計結束'] && data['預計開始'] && data['預計結束'] < data['預計開始']) errors.push('預計結束不能早於開始');
@@ -99,7 +104,7 @@ function canEditFixedRecord(role, codes, assetRow) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    FR_EVENTS, FR_REASONS, FR_PLACES, FR_CONDITIONS, FR_OPEN, FR_CLOSED, FR_SOURCE_MANUAL, FR_SOURCE_LOAN_A, FR_EDITABLE,
+    FR_EVENTS, FR_REASONS, FR_REPAIR_REASON, FR_LOAN_REASONS, FR_PLACES, FR_CONDITIONS, FR_OPEN, FR_CLOSED, FR_SOURCE_MANUAL, FR_SOURCE_LOAN_A, FR_EDITABLE,
     nextRecordId, statusForEvent, validateFixedRecord, validateFixedReturn, canEditFixedRecord,
   };
 }

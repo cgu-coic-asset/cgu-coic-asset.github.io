@@ -15,7 +15,7 @@ test('新紀錄檢查', () => {
   assert.deepStrictEqual(r.errors, []);
   assert.strictEqual(r.data['預計開始'], '2026-11-20');
   const bad = F.validateFixedRecord({ '事件': '送修', '原因': 'x', '預計開始': '2026-11-20', '預計結束': '2026-11-01' }, true);
-  ['請填維修廠商', '請選原因', '請選地點：校內或校外', '預計結束不能早於開始', '請填送修聯絡人', '請填經辦'].forEach((m) => assert.ok(bad.errors.indexOf(m) !== -1, m));
+  ['請填維修廠商', '請選地點：校內或校外', '預計結束不能早於開始', '請填送修聯絡人', '請填經辦'].forEach((m) => assert.ok(bad.errors.indexOf(m) !== -1, m));
   assert.ok(F.validateFixedRecord(Object.assign({}, GOOD, { '事件': '借' }), true).errors.indexOf('請選事件：借用或送修') !== -1);
   assert.strictEqual(F.validateFixedRecord(GOOD, false).data['事件'], undefined, '修改時不改事件');
 });
@@ -32,3 +32,14 @@ test('權限：User 只限自己名下', () => {
   assert.strictEqual(F.canEditFixedRecord('User', ['A01'], { '保管人代號': 'B02' }), false);
   assert.strictEqual(F.canEditFixedRecord('Guest', ['A01'], { '保管人代號': 'A01' }), false);
 });
+
+test('送修原因固定維修；新增借用不能選維修', () => {
+  const r = F.validateFixedRecord(Object.assign({}, GOOD, { '事件': '送修', '原因': '' }), true);
+  assert.deepStrictEqual(r.errors, []);
+  assert.strictEqual(r.data['原因'], '維修');
+  assert.ok(F.validateFixedRecord(Object.assign({}, GOOD, { '原因': '維修' }), true).errors.indexOf('請選原因') !== -1);
+  // 修改舊資料（借用＋維修）照舊可存
+  assert.deepStrictEqual(F.validateFixedRecord(Object.assign({}, GOOD, { '原因': '維修' }), false).errors, []);
+  assert.strictEqual(F.validateFixedRecord(Object.assign({}, GOOD, { '事件': '送修', '原因': '上課' }), false).data['原因'], '維修');
+});
+

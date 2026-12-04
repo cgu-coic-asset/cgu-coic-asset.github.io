@@ -5366,7 +5366,9 @@ function fixedRecordDialog(asset, rec, event, done) {
   const opts = (list, cur) => list.map((x) => '<option' + (x === cur ? ' selected' : '') + '>' + x + '</option>').join('');
   form.innerHTML = '<h2>' + (rec ? '修改' : '新增') + ev + '：' + esc(asset['資產編號']) + '</h2>' +
     '<label for="frDept">' + (ev === '送修' ? '維修廠商' : '借用部門') + '</label><input id="frDept" value="' + v('借用部門或廠商') + '">' +
-    '<label for="frReason">原因</label><select id="frReason">' + opts(FR_REASONS, rec ? rec['原因'] : (ev === '送修' ? '維修' : '上課')) + '</select>' +
+    // 送修的原因固定「維修」，不另外選；借用選上課／實驗／其他（舊資料借用＋維修照舊顯示）
+    (ev === '送修' ? '' : '<label for="frReason">原因</label><select id="frReason">' +
+      opts(FR_LOAN_REASONS.concat(rec && FR_LOAN_REASONS.indexOf(rec['原因']) === -1 ? [rec['原因']] : []), rec ? rec['原因'] : '上課') + '</select>') +
     '<label for="frPlace">地點</label><select id="frPlace">' + opts(FR_PLACES, rec ? rec['地點'] : (ev === '送修' ? '校外' : '校內')) + '</select>' +
     '<div class="row"><div class="grow1"><label for="frFrom">預計開始</label><input id="frFrom" type="date" value="' + (rec ? v('預計開始') : today) + '"></div>' +
     '<div class="grow1"><label for="frTo">預計結束</label><input id="frTo" type="date" value="' + v('預計結束') + '"></div></div>' +
@@ -5377,7 +5379,7 @@ function fixedRecordDialog(asset, rec, event, done) {
     '<div class="row" style="margin-top:12px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button type="button" class="primary" id="frGo">儲存</button></div>';
   dlg.showModal();
   $('#frGo').onclick = async (e) => {
-    const fields = { '事件': ev, '借用部門或廠商': $('#frDept').value, '原因': $('#frReason').value, '地點': $('#frPlace').value,
+    const fields = { '事件': ev, '借用部門或廠商': $('#frDept').value, '原因': ev === '送修' ? FR_REPAIR_REASON : $('#frReason').value, '地點': $('#frPlace').value,
       '預計開始': $('#frFrom').value, '預計結束': $('#frTo').value, '借用人': $('#frWho').value, '經辦': $('#frBy').value, '備註': $('#frNote').value };
     const check = validateFixedRecord(fields, !rec);
     if (check.errors.length) { $('#frErr').innerHTML = check.errors.map(esc).join('<br>'); return; }
