@@ -23,7 +23,15 @@ function l02Build_(filter) {
   const loanScans = {};
   readRows_(loanSheet_()).forEach(function (l) { loanScans[l['借用單號']] = String(l['簽核單'] || '').split(',').filter(Boolean).length; });
   const codes = itemCodesByFixed_();
-  const built = buildL02(assets, records, loanScans, filter);
+  // 歸還過的明細對應的 L03 歸還收據編號
+  const returnNos = {};
+  const details = readRows_(loanDetailSheet_());
+  const byLoan = {};
+  details.forEach(function (d) { (byLoan[d['借用單號']] = byLoan[d['借用單號']] || []).push(d); });
+  Object.keys(byLoan).forEach(function (id) {
+    returnBatches(id, byLoan[id]).forEach(function (b) { b.detailIds.forEach(function (x) { returnNos[x] = b.no; }); });
+  });
+  const built = buildL02(assets, records, loanScans, filter, returnNos);
   const groups = built.map(function (g) {
     const a = g.asset;
     const serial = displaySerial(a);

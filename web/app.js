@@ -374,6 +374,7 @@ const routes = [
   { re: /^#\/loans\/([^/]+)\/print$/, view: viewLoanPrint, perm: 'loan.manage' },
   { re: /^#\/loans\/([^/]+)\/l05$/, view: viewLoanL05, perm: 'loan.manage' },
   { re: /^#\/loans\/([^/]+)\/l06$/, view: viewLoanL06, perm: 'loan.manage' },
+  { re: /^#\/loans\/([^/]+)\/l03\/(\d+)$/, view: viewLoanL03, perm: 'loan.manage' },
   { re: /^#\/admins$/, view: viewAdmins, perm: 'user.manage' },
   { re: /^#\/mine$/, view: viewMine, perm: 'self.view' },
   { re: /^#\/import$/, view: viewImport, perm: 'asset.import' },
@@ -762,7 +763,7 @@ function viewLoanLookup(view) {
     '<button type="button" data-mode="sid" class="' + (byId ? '' : 'on') + '">' + t('單子掉了、忘了單號') + '</button></div>' +
     '<form class="card" id="lkForm">' +
     (byId ? '<label for="lkId">' + t('借用單號（例 L20261116-01）') + '</label><input id="lkId" autocapitalize="characters">'
-      : '<p class="meta">' + t('用申請時填的學號（職號）與手機，列出您還沒結束的借用單，可重印需要簽名的單子。') + '</p>' +
+      : '<p class="meta">' + t('用申請時填的學號（職號）與手機列出您的借用單：可重印需要簽名的單子，已歸還的可印歸還收據。') + '</p>' +
         '<label for="lkSid">' + t('學號或職號') + '</label><input id="lkSid" autocapitalize="characters" autocomplete="off">') +
     '<label for="lkPhone">' + t('申請時填的手機') + '</label><input id="lkPhone" type="tel">' +
     '<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="primary" type="submit">' + t('查詢') + '</button></div></form>' +
@@ -777,10 +778,10 @@ function viewLoanLookup(view) {
       if (byId) { await openApplicantLoan($('#lkId').value, phone); return; }
       const data = await api('loan.find', { sid: $('#lkSid').value, phone });
       state.renewPhone = phone;
-      $('#lkList').innerHTML = '<div class="card"><h2>' + t('您進行中的借用單') + '</h2><ul class="list">' + data.loans.map((l) =>
+      $('#lkList').innerHTML = '<div class="card"><h2>' + t('您的借用單') + '</h2><ul class="list">' + data.loans.map((l) =>
         '<li><strong>' + esc(l['借用單號']) + '</strong> <span class="chip">' + esc(t(l['狀態'])) + '</span>' +
         '<div class="meta">' + esc(l.items.join('、')) + '</div><div class="meta">' + esc(t('借用期間')) + ' ' + esc(l['預計借出日']) + ' ～ ' + esc(l['預計歸還日']) + '</div>' +
-        '<div class="row" style="margin-top:6px"><button type="button" class="small primary" data-open="' + esc(l['借用單號']) + '">' + esc(stepLabel(l.step)) + '</button></div></li>').join('') +
+        '<div class="row" style="margin-top:6px"><button type="button" class="small primary" data-open="' + esc(l['借用單號']) + '">' + esc(stepLabel(l.step, l['狀態'])) + '</button></div></li>').join('') +
         '</ul></div>';
       $('#lkList').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => openApplicantLoan(b.dataset.open, phone).catch((e) => toast(tMsg(e.message), true)); });
     } catch (e) {
@@ -789,8 +790,9 @@ function viewLoanLookup(view) {
   };
 }
 
-function stepLabel(step) {
-  return step === 'L01' ? t('重印借用申請單（L01）') : step === 'L06' ? t('重印續借申請單（L06）') : step === 'RENEW' ? t('查看／申請續借') : t('查看');
+function stepLabel(step, status) {
+  return step === 'L01' ? t('重印借用申請單（L01）') : step === 'L06' ? t('重印續借申請單（L06）') : step === 'RENEW' ? t('查看／申請續借') :
+    status === LOAN_RETURNED ? t('查看／列印歸還收據') : t('查看');
 }
 
 /** 先確認單號與手機對得上，再換到這張單的網址（「回查詢」才回得去）。 */
@@ -826,8 +828,21 @@ async function viewApplicantLoan(view, params) {
     (l.step === 'RENEW' ? '<span>' + esc(t('應還日期')) + ' <strong>' + esc(l['預計歸還日']) + '</strong></span>' : '') + '</div>' +
     '<ul class="list">' + (l.details || []).map((d) => '<li>' + esc(d['名稱']) + ' <span class="meta">' + esc(d['系所編號'] || '') + '</span></li>').join('') + '</ul>' +
     '<p class="meta">' + esc(l.step === 'RENEW' ? t('借用證明由系辦借出時印給您；遺失請洽系辦。要延長借用請按「申請續借」。') : t('這張單已經結束。')) + '</p>' +
+    ((l.returns || []).length ? '<h2>' + esc(t('歸還收據')) + '</h2><ul class="list">' + l.returns.map((b) => '<li><div class="row spread"><span><strong>' + esc(b.no) + '</strong> ' +
+      esc(String(b.time).slice(0, 16)) + (b.closing ? '｜' + esc(t('全部歸還')) : '') + '</span><button type="button" class="small" data-l03="' + b.n + '">' + esc(t('列印歸還收據')) + '</button></div></li>').join('') + '</ul>' : '') +
     '<div class="row">' + (l.step === 'RENEW' ? '<a class="btn primary" href="#/renew/' + encodeURIComponent(l.currentCert || l['借用單號']) + '">' + esc(t('申請續借')) + '</a>' : '') +
     '<a class="btn" href="#/loan">' + esc(t('回查詢')) + '</a></div></div>';
+  // 借用人只能印收執聯（不含手機、照片與歷程）
+  view.querySelectorAll('[data-l03]').forEach((btn) => {
+    btn.onclick = () => {
+      const batch = l.returns.find((b) => String(b.n) === btn.dataset.l03);
+      view.innerHTML = l03Html({ loan: l, details: l.details || [], batch, returns: l.returns, cases: l.cases, unit: data.unit, office: false }) +
+        '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">' + esc(t('列印')) + '</button>' +
+        '<a class="btn" href="#/loan">' + esc(t('回查詢')) + '</a></div>';
+      $('#slipPrint').onclick = () => window.print();
+      drawSlipQrs(view);
+    };
+  });
 }
 
 /**
@@ -4570,6 +4585,12 @@ async function viewLoans(view) {
       '<li class="muted">沒有借用單</li>') + '</ul></div>';
   };
   $('#loQ').oninput = draw;
+  // 調閱：輸入完整單號（含續借 -R1、歸還收據 -T2、申請 -Q1）按 Enter 直接開
+  $('#loQ').onkeydown = (ev) => {
+    if (ev.key !== 'Enter') return;
+    const m = $('#loQ').value.trim().toUpperCase().match(/^(L\d{8}-\d+)(?:-[RTQ]\d+)?$/);
+    if (m) { ev.preventDefault(); location.hash = '#/loans/' + encodeURIComponent(m[1]); }
+  };
   draw();
   if ($('#loMail')) $('#loMail').onclick = showReminderPreview;
   if (LOAN_TABS[tab][1][0] === LOAN_VOID) {
@@ -4698,6 +4719,177 @@ function l05Html(data) {
   return '<div class="slip">' + page1 + more + '</div>';
 }
 
+// ----- L03 歸還收據（2026-12-04）：每次歸還一張，兩份內容不同 -----
+// 系辦存查聯：本次歸還＋整張單的歷程（申請、借出、續借、每次歸還、異常案件，各附時間與單號）與每件最早、最後的照片檔名，供日後調閱。
+// 借用人收執聯：本次歸還的物品與狀況、還沒還的、結案或未結案件說明；借用人可在「查詢借用單」自己重印。
+
+/** 明細的顯示欄位（管理端 loan.get 與借用人 loan.lookup 的欄位名稱不同）。 */
+function detailView(d) {
+  const item = d.item || {};
+  return { id: d['明細編號'], code: d['系所內部編號'] || d['系所編號'] || item['系所編號'] || '', name: d['名稱'] || item['名稱'] || '',
+    spec: d['規格'] || item['規格'] || '', asset: item['資產編號'] || '', status: d['狀態'], photos: d.photos || [] };
+}
+
+/** 案件說明（L03 用）：未結的要寫清楚，避免被當成已完全還清。 */
+function l03CaseNote(cases, detailIds) {
+  const mine = (cases || []).filter((c) => !detailIds || detailIds.indexOf(c['來源編號']) !== -1);
+  const open = mine.filter((c) => c['狀態'] !== '已結案');
+  if (!open.length) return '';
+  return '<div class="slip-see l05-pending">尚有異常案件 ' + esc(open.map((c) => c['案件編號'] + '（' + c['狀態'] + '）').join('、')) +
+    '：結案前借用人仍列在未歸還清單，本收據不代表已全部處理完畢。<span class="en">Open case(s) ' + esc(open.map((c) => c['案件編號']).join(', ')) +
+    ': the borrower stays on the outstanding list until closed; this receipt is not a final clearance.</span></div>';
+}
+
+/**
+ * 一張 L03。ctx：{ loan, details, batch（returns 的一筆）, unit, cases, office（系辦存查聯）, renewals, returns, managers }。
+ */
+function l03Html(ctx) {
+  const l = ctx.loan;
+  const id = l['借用單號'];
+  const b = ctx.batch;
+  const all = ctx.details.map(detailView);
+  const mine = all.filter((d) => b.detailIds.indexOf(d.id) !== -1);
+  const later = new Set((ctx.returns || []).filter((x) => x.n > b.n).reduce((a, x) => a.concat(x.detailIds), []));
+  // 這次之後還沒還的：當時還在外面的（目前借出中，或之後幾批才還的）
+  const left = all.filter((d) => d.status === DETAIL_OUT || later.has(d.id));
+  const who = (email) => managerLabel(email, ctx.managers) || email || '';
+  const copy = ctx.office ? '系辦存查聯 <span class="en">Office copy</span>' : '借用人收執聯 <span class="en">Borrower copy</span>';
+  const closing = b.closing && !left.length;
+  const head = '<div class="slip-head"><div class="slip-qr" data-qr="' + esc(loanQrUrl(id)) + '" aria-label="QR"></div>' +
+    '<div class="slip-title"><h1>' + esc(ctx.unit || '') + ' 設備歸還收據<span class="en">' + esc(EN[ctx.unit] || '') + ' — Equipment Return Receipt</span></h1>' +
+    '<div class="meta">收據編號 <span class="en">Receipt No.</span>：<strong class="slip-id">' + esc(b.no) + '</strong>　借用單號 <span class="en">Loan No.</span>：' + esc(id) +
+    '　歸還時間 <span class="en">Returned</span>：' + esc(String(b.time).slice(0, 16)) + '</div></div>' +
+    '<div class="slip-form">表單 COIC-L03<br>版本 2026.12<br>' + copy + '</div></div>';
+  const who1 = '<div class="slip-info l05-who"><div class="f wide"><span class="k">借用人 <span class="en">Borrower</span></span><span class="v"><strong>' + esc(l['借用人姓名']) + '</strong>（' +
+    esc(l['學號或職號']) + '）　' + esc(l['系所單位'] || '') + (ctx.office && l['手機'] ? '　手機 ' + esc(l['手機']) : '') + '</span></div>' +
+    '<div class="f wide"><span class="k">經辦 <span class="en">Received by</span></span><span class="v">' + esc(ctx.office ? who(b.handler) : (b.handler || '')) + '</span></div></div>';
+  const rows = mine.map((d, i) => {
+    const cond = (b.conditions || {})[d.id] || '';
+    const back = d.photos.filter((p) => p.purpose === '歸還').map((p) => p.name);
+    return '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(d.code) + '</strong></td><td>' + esc(d.name) + (d.spec ? '<div class="meta">' + esc(d.spec) + '</div>' : '') + '</td>' +
+      (ctx.office ? '<td>' + esc(d.asset || '—') + '</td>' : '') + '<td><strong' + (cond && cond !== '正常' ? ' style="color:var(--bad)"' : '') + '>' + esc(cond) + '</strong></td>' +
+      (ctx.office ? '<td class="meta">' + esc(back.join('、')) + '</td>' : '') + '</tr>';
+  }).join('');
+  const table = '<table class="grid-table slip-items"><thead><tr><th>#</th><th>系所編號 <span class="en">No.</span></th><th>名稱／規格 <span class="en">Item</span></th>' +
+    (ctx.office ? '<th>財產編號 <span class="en">Inventory No.</span></th>' : '') + '<th>狀況 <span class="en">Condition</span></th>' +
+    (ctx.office ? '<th>歸還照片 <span class="en">Return photos</span></th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table>';
+  const openCase = (ctx.cases || []).some((c) => c['狀態'] !== '已結案');
+  const status = closing
+    ? (openCase ? '<div class="l03-done">物品全部歸還；異常案件另案處理 <span class="en">All items returned — open case(s) handled separately</span></div>'
+      : '<div class="l03-done">全部歸還，本單結案 <span class="en">All items returned — loan closed</span></div>')
+    : left.length ? '<p><strong>尚未歸還 <span class="en">Still on loan</span>（' + left.length + ' 件）</strong>：' + esc(left.map((d) => d.code + ' ' + d.name).join('、')) + '</p>' : '';
+  const caseNote = l03CaseNote(ctx.cases, ctx.office ? null : mine.map((d) => d.id).concat(left.map((d) => d.id)));
+  let history = '';
+  if (ctx.office) {
+    const ev = loanHistory(ctx);
+    history = '<h2 class="slip-h">借用歷程 <span class="en">History</span></h2><table class="grid-table slip-items l03-small"><colgroup><col style="width:17%"><col style="width:13%"><col style="width:27%"><col style="width:11%"><col></colgroup>' +
+      '<thead><tr><th>時間</th><th>事件</th><th>單號／文件</th><th>經手</th><th>說明</th></tr></thead><tbody>' +
+      ev.map((e) => '<tr><td>' + esc(String(e.time || '').slice(0, 16)) + '</td><td>' + esc(e.what) + '</td><td>' + esc(e.doc || '') + '</td><td>' + esc(e.by || '') + '</td><td class="meta">' + esc(e.note || '') + '</td></tr>').join('') +
+      '</tbody></table>' +
+      '<h2 class="slip-h">照片檔名索引 <span class="en">Photo index</span>（雲端與 NAS：照片／系所物品或固定資產／編號）</h2><table class="grid-table slip-items l03-small"><colgroup><col style="width:16%"><col><col></colgroup><thead><tr><th>系所編號</th><th>最早（借出）</th><th>最後（歸還）</th></tr></thead><tbody>' +
+      all.filter((d) => d.photos.length).map((d) => {
+        const out = d.photos.filter((p) => p.purpose === '借出').map((p) => p.name).sort();
+        const back = d.photos.filter((p) => p.purpose === '歸還').map((p) => p.name).sort();
+        return '<tr><td>' + esc(d.code) + '</td><td class="meta">' + esc(out[0] || '—') + (out.length > 1 ? ' 等 ' + out.length + ' 張' : '') + '</td><td class="meta">' +
+          esc(back[back.length - 1] || '—') + (back.length > 1 ? ' 等 ' + back.length + ' 張' : '') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  }
+  const signs = ctx.office
+    ? '<div class="signs l03-signs"><div>借用人簽名 <span class="en">Borrower</span><small class="meta">確認歸還物品與狀況 Items and condition confirmed</small><span></span></div>' +
+      '<div>經辦簽名 <span class="en">Staff</span><span></span></div><div>時間 <span class="en">Time</span>：　　月　　日　　時　　分<span></span></div></div>'
+    : '<div class="signs"><div>經辦簽名或系辦章 <span class="en">Staff signature / office stamp</span><span></span></div><div>日期 <span class="en">Date</span><span></span></div></div>';
+  const terms = ctx.office ? '' : '<p class="meta slip-terms">本收據證明上列物品已於上述時間歸還；內容以系辦存查聯為準。離校清查以系統「未歸還清單」為準。' +
+    '<span class="en" style="display:block">This receipt confirms the items above were returned at the time shown; the office copy prevails. Departure clearance follows the system’s outstanding list.</span></p>';
+  return '<div class="slip"><div class="slip-page">' + head + who1 + '<h2 class="slip-h">本次歸還 <span class="en">Items returned</span>（' + mine.length + ' 件）</h2>' + table +
+    status + caseNote + history + signs + terms + '</div></div>';
+}
+
+/** 一張單的歷程（時間排序）：申請、借出、補簽、續借、每次歸還、異常案件、作廢。 */
+function loanHistory(ctx) {
+  const l = ctx.loan;
+  const id = l['借用單號'];
+  const who = (email) => managerLabel(email, ctx.managers) || email || '';
+  const ev = [{ time: l['申請時間'], what: '申請', doc: 'L01 ' + id, note: l['預計借出日'] + ' ～ ' + (l['預計歸還日'] || '') }];
+  if (l['借出時間']) {
+    const issuer = (ctx.details || []).map((d) => d['借出經手人']).find(Boolean);
+    const scans = String(l['簽核單'] || '').split(',').filter(Boolean).length;
+    ev.push({ time: l['借出時間'], what: '借出', doc: 'L05 ' + id, by: who(issuer), note: '簽核單掃描 ' + scans + ' 個' + (l['主管已簽'] === SIGN_NO ? '；主管待補簽' : '') });
+  }
+  if (l['補簽完成時間']) ev.push({ time: l['補簽完成時間'], what: '主管補簽完成', doc: 'L01 ' + id });
+  (ctx.renewals || []).slice().reverse().forEach((r) => {
+    ev.push({ time: r['申請時間'] || r['建立時間'], what: '續借申請', doc: 'L06 ' + (r['申請編號'] || ''), note: '至 ' + (r['續借至'] || '') });
+    if (r['狀態'] === RENEW_APPROVED) ev.push({ time: r['核准時間'], what: '續借核准', doc: 'L05 ' + (r['續借編號'] || ''), by: who(r['經辦']), note: '新應還日 ' + (r['續借至'] || '') });
+    else if (r['狀態'] && r['狀態'] !== RENEW_PENDING) ev.push({ time: r['修改時間'], what: '續借' + r['狀態'], doc: r['申請編號'] || '' });
+  });
+  (ctx.returns || []).forEach((b) => {
+    const bad = b.detailIds.filter((x) => ((b.conditions || {})[x] || '正常') !== '正常').length;
+    ev.push({ time: b.time, what: b.closing ? '歸還（結案）' : '分批歸還', doc: 'L03 ' + b.no, by: who(b.handler), note: b.detailIds.length + ' 件' + (bad ? '，' + bad + ' 件異常' : '') });
+  });
+  (ctx.cases || []).forEach((c) => {
+    ev.push({ time: c['登記時間'], what: '異常案件', doc: 'L04 ' + c['案件編號'], note: c['異常類型'] + '｜' + c['狀態'] });
+    if (c['結案時間']) ev.push({ time: c['結案時間'], what: '案件結案', doc: c['案件編號'] });
+  });
+  if (l['狀態'] === LOAN_VOID) ev.push({ time: l['修改時間'], what: '作廢', note: l['作廢原因'] || '' });
+  return ev.filter((e) => e.time).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+}
+
+/** 管理：列印某次歸還的 L03（預設兩聯都印，可只印一聯）。 */
+async function viewLoanL03(view, params) {
+  view.innerHTML = '<p class="muted">載入中…</p>';
+  let data;
+  try { data = await apiView('loan.get', { id: params[0] }); } catch (e) {
+    view.innerHTML = '<div class="card"><p>' + esc(e.message) + '</p></div>';
+    return;
+  }
+  const id = data.loan['借用單號'];
+  const batch = (data.returns || []).find((b) => String(b.n) === String(params[1])) || (data.returns || []).slice(-1)[0];
+  if (!batch) {
+    view.innerHTML = '<div class="card"><p>這張單還沒有歸還紀錄。</p></div><a class="btn" href="#/loans/' + encodeURIComponent(id) + '">回借用單</a>';
+    return;
+  }
+  const which = storeGet('l03.copies') || 'both';
+  const ctx = Object.assign({}, data, { batch });
+  const html = (which !== 'borrower' ? l03Html(Object.assign({}, ctx, { office: true })) : '') +
+    (which !== 'office' ? l03Html(Object.assign({}, ctx, { office: false, batch: Object.assign({}, batch, { handler: managerLabel(batch.handler, data.managers) || batch.handler }) })) : '');
+  view.innerHTML = '<div class="card no-print"><div class="row spread"><strong>' + esc(batch.no) + ' 歸還收據</strong><label>列印 <select id="l03Which">' +
+    [['both', '兩聯（系辦存查＋借用人收執）'], ['office', '只印系辦存查聯'], ['borrower', '只印借用人收執聯']].map(([v, t2]) => '<option value="' + v + '"' + (v === which ? ' selected' : '') + '>' + t2 + '</option>').join('') +
+    '</select></label></div><p class="meta">存查聯請借用人與經辦簽名後留存（可在借用單頁上傳掃描檔）；收執聯經辦簽名或蓋章後交給借用人。</p></div>' + html +
+    '<div class="row no-print" style="margin-top:12px"><button type="button" class="primary" id="slipPrint">列印</button><a class="btn" href="#/loans/' + encodeURIComponent(id) + '">回借用單</a></div>';
+  view.querySelectorAll('.slip-page').forEach((p, i) => { if (i) p.classList.add('pb'); });
+  $('#l03Which').onchange = () => { storeSet('l03.copies', $('#l03Which').value); viewLoanL03(view, params); };
+  $('#slipPrint').onclick = () => window.print();
+  drawSlipQrs(view);
+}
+
+/** 借用單頁：歸還收據與歷程、照片檔名（調閱用）。 */
+function loanRecordsHtml(data) {
+  const id = data.loan['借用單號'];
+  const returns = data.returns || [];
+  const ev = loanHistory(data);
+  const photos = data.details.map(detailView).filter((d) => d.photos.length);
+  return '<div class="card"><h2>歸還收據 L03</h2>' + (returns.length ? '<ul class="list">' + returns.map((b) => '<li><div class="row spread"><span><strong>' + esc(b.no) + '</strong> ' +
+    esc(String(b.time).slice(0, 16)) + '｜' + b.detailIds.length + ' 件' + (b.closing ? '｜<span class="chip ok">結案</span>' : '') + '</span><a class="btn small" href="#/loans/' + encodeURIComponent(id) + '/l03/' + b.n + '">列印 L03</a></div></li>').join('') + '</ul>'
+    : '<p class="muted">還沒有歸還。每次歸還後會產生一張 L03（系辦存查聯＋借用人收執聯）。</p>') + '</div>' +
+    '<details class="card"><summary><strong>歷程與文件（調閱）</strong></summary><table class="grid-table" style="margin-top:8px"><thead><tr><th>時間</th><th>事件</th><th>單號／文件</th><th>經手</th><th>說明</th></tr></thead><tbody>' +
+    ev.map((e) => '<tr><td>' + esc(String(e.time).slice(0, 16)) + '</td><td>' + esc(e.what) + '</td><td>' + historyDocLink(id, e.doc, returns, data.cases) + '</td><td>' + esc(e.by || '') + '</td><td class="meta">' + esc(e.note || '') + '</td></tr>').join('') +
+    '</tbody></table>' + (photos.length ? '<h3>照片</h3><ul class="list">' + photos.map((d) => '<li><strong>' + esc(d.code) + ' ' + esc(d.name) + '</strong><div class="row chips">' +
+      d.photos.map((p) => '<button type="button" class="small" data-photo="' + esc(p.id) + '" title="' + esc(p.name) + '">' + esc(p.purpose) + '：' + esc(p.name) + '</button>').join('') + '</div></li>').join('') + '</ul>' : '') + '</details>';
+}
+
+/** 歷程裡的單號連到可列印的頁面。 */
+function historyDocLink(id, doc, returns, cases) {
+  const text = esc(doc || '');
+  const m = String(doc || '').match(/^(L0\d) (\S+)$/);
+  if (!m) return text;
+  const base = '#/loans/' + encodeURIComponent(id);
+  if (m[1] === 'L01') return '<a href="' + base + '/print">' + text + '</a>';
+  if (m[1] === 'L05') return '<a href="' + base + '/l05">' + text + '</a>';
+  if (m[1] === 'L06') return '<a href="' + base + '/l06">' + text + '</a>';
+  if (m[1] === 'L03') { const b = (returns || []).find((x) => x.no === m[2]); return b ? '<a href="' + base + '/l03/' + b.n + '">' + text + '</a>' : text; }
+  if (m[1] === 'L04') return '<a href="#/cases/' + encodeURIComponent(m[2]) + '/l04">' + text + '</a>';
+  return text;
+}
+
 async function viewLoanPrint(view, params) {
   view.innerHTML = '<p class="muted">載入中…</p>';
   try {
@@ -4725,6 +4917,11 @@ function renderLoan(view, data) {
   renderLoanBody(view, data);
   bindLoanAdmin(view, data);
   bindRenewCard(view, data);
+  // 歸還收據、歷程與照片（調閱）：放在頁尾「回借用」按鈕前
+  const back = [...view.querySelectorAll('a.btn')].reverse().find((a) => a.getAttribute('href') === '#/loans');
+  const html = loanRecordsHtml(data);
+  if (back) back.insertAdjacentHTML('beforebegin', html); else view.insertAdjacentHTML('beforeend', html);
+  view.querySelectorAll('[data-photo]').forEach((b) => { b.onclick = () => showPhotoIds([b.dataset.photo]); });
 }
 
 function renderLoanBody(view, data) {
@@ -5023,8 +5220,10 @@ function bindReturn(view, data, outs) {
     ev.target.disabled = true;
     try {
       const r = await api('loan.return', { id, version: l['版本'], lines: payload });
-      toast(r.loan['狀態'] === LOAN_RETURNED ? '全部歸還，已結案' : '已歸還 ' + picked.length + ' 件');
+      toast((r.loan['狀態'] === LOAN_RETURNED ? '全部歸還，已結案' : '已歸還 ' + picked.length + ' 件') + '，請列印 L03 歸還收據');
       if (state.assets) delete state.assets.ITEM;
+      const last = (r.returns || []).slice(-1)[0];
+      if (last) { location.hash = '#/loans/' + encodeURIComponent(id) + '/l03/' + last.n; return; }
       renderLoan(view, r);
     } catch (e) {
       ev.target.disabled = false;

@@ -234,6 +234,32 @@ var RETURN_MIN_PHOTOS = 2;
 var RETURN_CONDITIONS = ['正常', '損壞', '缺件', '其他'];
 var RETURN_CASE_TYPES = { '損壞': '損壞', '缺件': '數量短少' };
 
+/** 一件的歸還狀況：有「歸還狀況」欄用它；舊資料從備註「歸還：缺件（…）」判斷；都沒有算正常。 */
+function returnCondition(detail) {
+  if (detail['歸還狀況']) return detail['歸還狀況'];
+  const m = String(detail['備註'] || '').match(/歸還：(\S+?)（/);
+  return m && RETURN_CONDITIONS.indexOf(m[1]) !== -1 ? m[1] : '正常';
+}
+
+/**
+ * 歸還批次（每次歸還印一張 L03 歸還收據）：同一次歸還的明細歸還時間相同。
+ * 回傳依時間排序：[{ no（<單號>-T<n>）, n, time, handler（經手人 Email）, detailIds, closing（這次還完就結案） }]。
+ */
+function returnBatches(loanId, details) {
+  const groups = {};
+  (details || []).forEach(function (d) {
+    if (d['借用單號'] !== loanId || d['狀態'] !== DETAIL_RETURNED || !d['歸還時間']) return;
+    const g = groups[d['歸還時間']] || (groups[d['歸還時間']] = { time: d['歸還時間'], handler: d['歸還經手人'] || '', detailIds: [] });
+    g.detailIds.push(d['明細編號']);
+  });
+  const list = Object.keys(groups).sort().map(function (k, i) {
+    return Object.assign(groups[k], { n: i + 1, no: loanId + '-T' + (i + 1) });
+  });
+  const open = (details || []).some(function (d) { return d['借用單號'] === loanId && d['狀態'] === DETAIL_OUT; });
+  list.forEach(function (b, i) { b.closing = !open && i === list.length - 1; });
+  return list;
+}
+
 /**
  * 歸還檢查（可分批）。outDetails：這張單借出中的明細；lines：[{ detailId, verified, photoCount, condition, note }]。
  * 回傳錯誤訊息陣列。
@@ -566,6 +592,7 @@ function managerDigestMail(sections, today, siteUrl) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
+    returnCondition, returnBatches,
     applicantStep,
     isLoanOverdue, loanReminders,
     SLIP_INLINE_MAX, SLIP_ROWS_PER_PAGE, loanItemSummary, loanSlipPages,

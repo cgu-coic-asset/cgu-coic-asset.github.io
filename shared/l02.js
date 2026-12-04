@@ -50,13 +50,15 @@ function l02DefaultPeriod(lastTo, today) {
 
 /**
  * 簽名憑證：借用 A（系所物品借用）＝L05 借用證明，看借用單有沒有上傳簽核掃描檔；借用 B＝送修單或借用單掃描檔（紀錄的「簽核單」）。
- * loanScans：{ 借用單號: 掃描檔數 }。回傳 { text, uploaded }。
+ * loanScans：{ 借用單號: 掃描檔數 }；returnNos：{ 明細編號: L03 編號 }。回傳 { text, uploaded }。
  */
-function recordVoucher(rec, loanScans) {
+function recordVoucher(rec, loanScans, returnNos) {
   if (rec['來源'] === FR_SOURCE_LOAN_A) {
     const loanId = String(rec['來源編號'] || '').replace(/-\d+$/, '');
     const n = (loanScans || {})[loanId] || 0;
-    return { text: 'L05 ' + loanId, uploaded: n > 0 };
+    // 已歸還的加上 L03 歸還收據編號（returnNos：{ 明細編號: <單號>-T<n> }）
+    const l03 = (returnNos || {})[rec['來源編號']];
+    return { text: 'L05 ' + loanId + (l03 ? '／L03 ' + l03 : ''), uploaded: n > 0 };
   }
   const n = String(rec['簽核單'] || '').split(',').filter(Boolean).length;
   return { text: rec['事件'] === '送修' ? '送修單' : '借用單', uploaded: n > 0 };
@@ -66,7 +68,7 @@ function recordVoucher(rec, loanScans) {
  * 組表。assets：固定資產列；records：固定資產紀錄列；filter：{ from, to, custodian（保管人代號）, dept（部門代號）, event, key（只印一件）}。
  * 回傳依資產編號排序、只含有紀錄的資產：[{ asset, rows: [{ rec, voucher }] }]，每件內依開始日排序。
  */
-function buildL02(assets, records, loanScans, filter) {
+function buildL02(assets, records, loanScans, filter, returnNos) {
   const f = filter || {};
   const byKey = {};
   (assets || []).forEach(function (a) {
@@ -80,7 +82,7 @@ function buildL02(assets, records, loanScans, filter) {
     if (!g) return;
     if (f.event && r['事件'] !== f.event) return;
     if (f.from && f.to && !recordInPeriod(r, f.from, f.to)) return;
-    g.rows.push({ rec: r, voucher: recordVoucher(r, loanScans) });
+    g.rows.push({ rec: r, voucher: recordVoucher(r, loanScans, returnNos) });
   });
   return Object.keys(byKey).sort().map(function (k) { return byKey[k]; }).filter(function (g) { return g.rows.length; }).map(function (g) {
     g.rows.sort(function (a, b) { return recordSpan(a.rec).start.localeCompare(recordSpan(b.rec).start) || String(a.rec['紀錄編號']).localeCompare(String(b.rec['紀錄編號'])); });

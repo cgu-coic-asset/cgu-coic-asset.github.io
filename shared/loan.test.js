@@ -233,3 +233,17 @@ test('借用人現在該印哪張：申請中與待補簽 L01、續借申請中 
   assert.strictEqual(applicantStep({ '狀態': '已歸還' }, false), '');
   assert.strictEqual(applicantStep({ '狀態': '已作廢' }, true), '');
 });
+
+test('歸還批次：同一時間一批、依時間編號 -T1、-T2；最後一批還完才是結案；狀況從欄位或舊備註', () => {
+  const { returnBatches, returnCondition } = require('./loan.js');
+  const D = (id, st, time, extra) => Object.assign({ '明細編號': 'L1-0' + id, '借用單號': 'L1', '狀態': st, '歸還時間': time, '歸還經手人': 'a@x' }, extra);
+  const ds = [D(1, '已歸還', '2026-12-05 10:00:00'), D(2, '已歸還', '2026-12-04 09:00:00'), D(3, '已歸還', '2026-12-05 10:00:00'), D(4, '借出中', '')];
+  let b = returnBatches('L1', ds);
+  assert.deepStrictEqual(b.map((x) => [x.no, x.detailIds.join(), x.closing]), [['L1-T1', 'L1-02', false], ['L1-T2', 'L1-01,L1-03', false]]);
+  ds[3] = D(4, '已歸還', '2026-12-06 08:00:00');
+  b = returnBatches('L1', ds);
+  assert.deepStrictEqual(b.map((x) => x.closing), [false, false, true]);
+  assert.strictEqual(returnCondition({ '歸還狀況': '損壞' }), '損壞');
+  assert.strictEqual(returnCondition({ '備註': '充電器；歸還：缺件（少電源線）' }), '缺件');
+  assert.strictEqual(returnCondition({ '備註': '' }), '正常');
+});

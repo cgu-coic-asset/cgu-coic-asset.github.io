@@ -71,7 +71,9 @@ const EN = {
   // 查詢借用單：用學號找、依進度重印
   用單號查: 'By loan number', '單子掉了、忘了單號': 'Lost the form / forgot the number',
   '用申請時填的學號（職號）與手機，列出您還沒結束的借用單，可重印需要簽名的單子。': 'Enter the ID and mobile number you used when applying to list your open loans and reprint any form that still needs signatures.',
-  您進行中的借用單: 'Your open loans', 借用期間: 'Loan period', 回查詢: 'Back to lookup', 借用單: 'Loan', 查看: 'View',
+  您的借用單: 'Your loans', 歸還收據: 'Return receipts', 全部歸還: 'All returned', 列印歸還收據: 'Print receipt', 列印: 'Print', '查看／列印歸還收據': 'View / print return receipt',
+  '用申請時填的學號（職號）與手機列出您的借用單：可重印需要簽名的單子，已歸還的可印歸還收據。': 'Enter the ID and mobile number you used when applying to list your loans, reprint forms that still need signatures, or print return receipts.',
+  '找不到您的借用單，請確認學號與手機（作廢的單不會列出）': 'No loans found. Please check your ID and mobile number (cancelled loans are not listed).', 借用期間: 'Loan period', 回查詢: 'Back to lookup', 借用單: 'Loan', 查看: 'View',
   '重印借用申請單（L01）': 'Reprint application form (L01)', '重印續借申請單（L06）': 'Reprint extension form (L06)', '查看／申請續借': 'View / request extension',
   '已借出，但還缺主管簽名：請重印這張找主管簽名後交到系辦。': 'Checked out, but the unit head has not signed yet: reprint this form, get it signed and hand it in at the office.',
   '申請中：請重印這張找老師與主管簽名，再帶到系辦借出。': 'Applied: reprint this form, get it signed by your advisor and the unit head, then bring it to the office.',

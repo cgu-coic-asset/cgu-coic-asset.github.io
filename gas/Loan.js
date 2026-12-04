@@ -216,13 +216,24 @@ function loanLookup_(payload) {
   const pending = loan['狀態'] === LOAN_OUT ? pendingRenew_(loan) : null;
   out.step = applicantStep(loan, !!pending);
   out.currentCert = currentCertId(loan);
+  // 歸還收據（借用人收執聯）：只給物品、狀況、經辦姓名與相關案件狀態
+  const names = {};
+  activeManagers_().forEach(function (m) { names[m.email] = m.name || ''; });
+  const cases = loanCases_(id);
+  const rawDetails = readRows_(loanDetailSheet_()).filter(function (d) { return d['借用單號'] === id; });
+  out.returns = returnBatches(id, rawDetails).map(function (b) {
+    return { no: b.no, n: b.n, time: b.time, handler: names[b.handler] || '', closing: b.closing,
+      conditions: b.detailIds.reduce(function (o, x) { const d = rawDetails.find(function (y) { return y['明細編號'] === x; }); o[x] = d ? returnCondition(d) : ''; return o; }, {}),
+      detailIds: b.detailIds };
+  });
+  out.cases = cases.map(function (c) { return { '案件編號': c['案件編號'], '狀態': c['狀態'], '來源編號': c['來源編號'] }; });
   return { loan: out, unit: setting_('單位名稱'), units: loadUnits_() };
 }
 
 var LOAN_FIND_TRIES = 10; // 同一學號每小時最多查幾次對不上的，避免用學號猜手機
 
 /**
- * 忘了單號：用學號（職號）＋申請時的手機找自己還沒結束的借用單。payload：{ sid, phone }。
+ * 忘了單號：用學號（職號）＋申請時的手機找自己的借用單（申請中、借出中、已歸還；已歸還的可重印歸還收據收執聯）。payload：{ sid, phone }。
  * 回傳 { loans: [{ 借用單號, 狀態, 申請時間, 預計借出日, 預計歸還日, items: [名稱], step }] }；只給這些，不含其他個資。
  */
 function loanFind_(payload) {
@@ -235,11 +246,11 @@ function loanFind_(payload) {
   if (tries >= LOAN_FIND_TRIES) throw new AppError('BAD_REQUEST', '查詢太多次，請一小時後再試或洽系辦');
   const mine = readRows_(loanSheet_()).filter(function (l) {
     return normalizeStudentId(l['學號或職號']) === sid && String(l['手機']).replace(/\D/g, '') === phone &&
-      l['已遮蔽'] !== '是' && LOAN_OPEN_STATES.indexOf(l['狀態']) !== -1;
+      l['已遮蔽'] !== '是' && (LOAN_OPEN_STATES.indexOf(l['狀態']) !== -1 || l['狀態'] === LOAN_RETURNED);
   });
   if (!mine.length) {
     cache.put(key, String(tries + 1), 3600);
-    throw new AppError('NOT_FOUND', '找不到進行中的借用單，請確認學號與手機（已歸還或作廢的單不會列出）');
+    throw new AppError('NOT_FOUND', '找不到您的借用單，請確認學號與手機（作廢的單不會列出）');
   }
   const names = {};
   readRows_(loanDetailSheet_()).forEach(function (d) {
@@ -318,7 +329,26 @@ function loanGet_(payload) {
     return o;
   });
   return { loan: publicRow_(loan), details: details, unit: setting_('單位名稱'), units: units, group: loanGroupIds_(loan),
-    keepDays: voidKeepDays(setting_('作廢保留天數')), renewals: renewalsOf_(id) };
+    keepDays: voidKeepDays(setting_('作廢保留天數')), renewals: renewalsOf_(id), returns: loanReturns_(id, details),
+    cases: loanCases_(id), managers: activeManagers_() };
+}
+
+/** 這張單的歸還批次（L03）：每批附各件狀況（returnBatches 見 shared/loan.js）。 */
+function loanReturns_(id, details) {
+  return returnBatches(id, details).map(function (b) {
+    return Object.assign({}, b, { conditions: b.detailIds.reduce(function (o, x) {
+      const d = details.find(function (y) { return y['明細編號'] === x; });
+      o[x] = d ? returnCondition(d) : '';
+      return o;
+    }, {}) });
+  });
+}
+
+/** 這張單借還時開的異常案件（來源編號＝明細編號）。 */
+function loanCases_(id) {
+  return readRows_(caseSheet_()).filter(function (c) { return String(c['來源編號'] || '').indexOf(id + '-') === 0; }).map(function (c) {
+    return { '案件編號': c['案件編號'], '狀態': c['狀態'], '異常類型': c['異常類型'], '來源編號': c['來源編號'], '登記時間': c['登記時間'], '結案時間': c['結案時間'] || '' };
+  });
 }
 
 /** 換件只能換同一保管單位的物品（舊單沒有保管單位就不限制）。回傳 function(物品列) → 布林。 */
@@ -499,8 +529,8 @@ function loanReturn_(payload, actor) {
   lines.forEach(function (l) {
     const d = byDetail[l.detailId];
     const note = l.condition === '正常' ? '' : '歸還：' + l.condition + '（' + l.note + '）';
-    Object.assign(d, applyChanges(d, { '狀態': DETAIL_RETURNED, '歸還時間': nowText, '歸還經手人': actor.email,
-      '備註': [d['備註'], note].filter(Boolean).join('；').slice(0, 300) }, ['狀態', '歸還時間', '歸還經手人', '備註'], actor.email, nowText).row);
+    Object.assign(d, applyChanges(d, { '狀態': DETAIL_RETURNED, '歸還時間': nowText, '歸還經手人': actor.email, '歸還狀況': l.condition,
+      '備註': [d['備註'], note].filter(Boolean).join('；').slice(0, 300) }, ['狀態', '歸還時間', '歸還經手人', '歸還狀況', '備註'], actor.email, nowText).row);
     const it = items.find(function (r) { return r['物品ID'] === d['資產鍵']; });
     if (!it) return;
     const next = statusAfterReturn(openCases['ITEM:' + it['物品ID']]);
