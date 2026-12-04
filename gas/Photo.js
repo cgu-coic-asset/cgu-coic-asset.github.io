@@ -53,10 +53,10 @@ function decodePhotos_(items) {
   });
 }
 
-/** 照片檔名：盤點照片有格位時用「資產編號_格位_日期.jpg」，其他用「用途_日期_序號.jpg」。 */
+/** 照片檔名（規則見 shared/photo.js）：盤點「資產編號_盤點_批次_格位.jpg」，其他「資產編號_用途_日期_序號.jpg」。 */
 function photoNameFor_(common, p, date, names) {
-  if (common.purpose === '盤點' && p.slotName) return inventoryPhotoName(common.key, p.slotName, date, names);
-  return photoFileName(common.purpose, date, nextPhotoSeq(names, common.purpose, date));
+  if (common.purpose === '盤點' && p.slotName) return inventoryPhotoName(common.key, common.relatedId, p.slotName, names);
+  return assetPhotoName(common.key, common.purpose, date, names);
 }
 
 /**
@@ -131,12 +131,18 @@ function savePhotos_(common, items, actor, reuseDup, prepared) {
  */
 function preparePhotoFiles_(common, items) {
   const decoded = decodePhotos_(items);
-  const folder = assetPhotoFolder_(common.type, common.key, true);
+  // 已存過的（重送）不再建；檔名依資料夾現有檔名先決定好，存紀錄時才不必改名（NAS 單向同步，改名會留下兩份）
+  const mine = readRows_(photoSheet_()).filter(function (r) { return r['類型'] === common.type && r['資產鍵'] === common.key; });
+  const names = mine.map(function (r) { return r['檔名']; });
   const date = Utilities.formatDate(new Date(), TZ, 'yyyyMMdd');
+  let folder = null;
   const out = {};
   decoded.forEach(function (d) {
-    if (out[d.fingerprint]) return;
-    out[d.fingerprint] = folder.createFile(Utilities.newBlob(d.bytes, 'image/jpeg', photoNameFor_(common, d.p, date, [])));
+    if (out[d.fingerprint] || mine.some(function (r) { return r['指紋'] === d.fingerprint && r['狀態'] === PHOTO_ACTIVE; })) return;
+    const name = photoNameFor_(common, d.p, date, names);
+    names.push(name);
+    folder = folder || assetPhotoFolder_(common.type, common.key, true);
+    out[d.fingerprint] = folder.createFile(Utilities.newBlob(d.bytes, 'image/jpeg', name));
   });
   return out;
 }

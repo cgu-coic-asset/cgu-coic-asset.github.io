@@ -1,6 +1,9 @@
 /**
  * 照片規則（純邏輯，前後端共用）：用途、資料夾、檔名、拍攝時間、統計。
- * 資料夾：照片/<固定資產|保管品>/<資產編號或保管品鍵>/，檔名「用途_日期_序號.jpg」。
+ * 資料夾：照片/<固定資產|保管品|系所物品>/<資產編號或保管品鍵>/，同一件的照片都在這裡，靠檔名分辨（2026-12-04 定案）：
+ *   建檔、借出、歸還「資產編號_用途_日期_序號.jpg」（0343360037_建檔_20261204_1.jpg）；
+ *   盤點「資產編號_盤點_批次編號_格位.jpg」（0343360037_盤點_B20261204-01_全貌.jpg），每次盤點分得開。
+ *   2026-12-04 以前的檔案維持原名「用途_日期_序號.jpg」（NAS 單向同步，改名會留下兩份），紀錄裡有實際檔名。
  * 換帳號時靠路徑重新對應，不依賴雲端硬碟的檔案 ID（檔案ID 欄只是加速用）。
  */
 
@@ -24,9 +27,14 @@ function photoFolderPath(type, key) {
   return [ASSET_TYPES[type].photoFolder, String(key)];
 }
 
-/** 下一個序號：同一資產、同用途、同日期已有的最大序號＋1。names：該資產已有的檔名。 */
-function nextPhotoSeq(names, purpose, date) {
-  const prefix = purpose + '_' + date + '_';
+/** 檔名用：去掉檔名不能用的字元與空白。 */
+function safeFilePart(s) {
+  return String(s || '').replace(/[\\\/:*?"<>|\s]+/g, '-');
+}
+
+/** 下一個序號：同一資產、同用途、同日期已有的最大序號＋1。names：該資產資料夾已有的檔名；key 空白時找舊格式。 */
+function nextPhotoSeq(names, purpose, date, key) {
+  const prefix = (key ? safeFilePart(key) + '_' : '') + purpose + '_' + date + '_';
   let max = 0;
   (names || []).forEach(function (n) {
     const s = String(n);
@@ -37,17 +45,22 @@ function nextPhotoSeq(names, purpose, date) {
   return max + 1;
 }
 
-function photoFileName(purpose, date, seq) {
-  return purpose + '_' + date + '_' + seq + '.jpg';
+/** 建檔、借出、歸還照片檔名：「資產編號_用途_日期_序號.jpg」（沒給 key 時是舊格式「用途_日期_序號.jpg」）。 */
+function photoFileName(purpose, date, seq, key) {
+  return (key ? safeFilePart(key) + '_' : '') + purpose + '_' + date + '_' + seq + '.jpg';
+}
+
+/** 建檔、借出、歸還照片的下一個檔名。 */
+function assetPhotoName(key, purpose, date, names) {
+  return photoFileName(purpose, date, nextPhotoSeq(names, purpose, date, key), key);
 }
 
 /**
- * 盤點照片檔名：「資產編號_格位_日期.jpg」（例：0343360037_全貌_20261204.jpg），檔案拿出系統也看得懂。
- * 同一件同一天同格位已有就加「_2」「_3」。names：該資產資料夾已有的檔名。
+ * 盤點照片檔名：「資產編號_盤點_批次編號_格位.jpg」；同批次同格位重拍加「_2」「_3」。
+ * names：該資產資料夾已有的檔名。
  */
-function inventoryPhotoName(key, slot, date, names) {
-  const safe = function (s) { return String(s || '').replace(/[\\\/:*?"<>|\s]+/g, '-'); };
-  const base = safe(key) + '_' + safe(slot || '照片') + '_' + date;
+function inventoryPhotoName(key, batchId, slot, names) {
+  const base = safeFilePart(key) + '_盤點_' + safeFilePart(batchId || '未指定批次') + '_' + safeFilePart(slot || '照片');
   const have = {};
   (names || []).forEach(function (n) { have[String(n)] = true; });
   if (!have[base + '.jpg']) return base + '.jpg';
@@ -77,7 +90,7 @@ function photoCounts(photoRows) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    inventoryPhotoName,
+    inventoryPhotoName, assetPhotoName, safeFilePart,
     PHOTO_PURPOSES, PHOTO_MAX_BYTES, PHOTO_ACTIVE, PHOTO_VOID, photoAssetKey, photoFolderPath, nextPhotoSeq,
     photoFileName, normalizeExifDate, photoCounts,
   };

@@ -346,7 +346,7 @@ function prepareInventorySubmit_(payload, actor) {
     assertCanInventory_(actor, payload.type, main);
     const plan = submitPhotoPlan_(payload.type, main, payload);
     if (!plan.list.length) return {};
-    return preparePhotoFiles_({ type: plan.target.type, key: plan.target.key, purpose: '盤點' }, plan.list);
+    return preparePhotoFiles_({ type: plan.target.type, key: plan.target.key, purpose: '盤點', relatedId: payload.batchId }, plan.list);
   } catch (e) {
     return {};
   }
