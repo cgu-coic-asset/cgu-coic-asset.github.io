@@ -17,6 +17,7 @@ var RESULT_VALID = '有效';
 var RESULT_REJECTED = '退回';
 var RESULT_PENDING = '待核可'; // 照片不足：要 Super 核可才算已盤
 var RESULT_VOID = '作廢'; // 所屬批次作廢
+var RESULT_NEED_PHOTO = '待補照片'; // 先勾選結果、照片之後補（不算已盤）
 
 /** 可選的結果；第一個是正常。保管品多「數量不符」。 */
 var INVENTORY_RESULTS = {
@@ -104,29 +105,37 @@ function followUpName(name) {
 }
 
 /**
- * 每件資產在某批次的最新一筆結果：{ 資產鍵: 結果列 }。
- * 同一件盤兩次以最後一次為準（依盤點時間，再依結果編號）。
+ * r 是否應取代 cur 成為這件的最新結果：依盤點時間，再依結果編號。
+ * 例外：「待補照片」只是佔位，不能蓋掉已盤或待核可；已盤、待核可則不管時間都能取代佔位
+ * （手機離線時盤好、晚上傳的，時間可能早於電腦上的標記）。
  */
+function isNewerResult(r, cur) {
+  if (!cur) return true;
+  const full = function (x) { const st = x['狀態'] || RESULT_VALID; return st === RESULT_VALID || st === RESULT_PENDING; };
+  if (r['狀態'] === RESULT_NEED_PHOTO && full(cur)) return false;
+  if (cur['狀態'] === RESULT_NEED_PHOTO && full(r)) return true;
+  return String(r['盤點時間']) > String(cur['盤點時間']) ||
+    (String(r['盤點時間']) === String(cur['盤點時間']) && String(r['結果編號']) > String(cur['結果編號']));
+}
+
+/** 每件資產在某批次的最新一筆結果：{ 資產鍵: 結果列 }。同一件盤兩次以最後一次為準（見 isNewerResult）。 */
 function latestResults(resultRows, batchId) {
   const out = {};
   (resultRows || []).forEach(function (r) {
     if (r['批次編號'] !== batchId) return;
-    const cur = out[r['資產鍵']];
-    if (!cur || String(r['盤點時間']) > String(cur['盤點時間']) ||
-      (String(r['盤點時間']) === String(cur['盤點時間']) && String(r['結果編號']) > String(cur['結果編號']))) {
-      out[r['資產鍵']] = r;
-    }
+    if (isNewerResult(r, out[r['資產鍵']])) out[r['資產鍵']] = r;
   });
   return out;
 }
 
-/** 一件資產在本次批次的狀態：''（未盤；批次作廢的結果也算沒有）、已盤、退回、待核可。 */
+/** 一件資產在本次批次的狀態：''（未盤；批次作廢的結果也算沒有）、已盤、退回、待核可、待補照片。 */
 function inventoryState(result) {
   if (!result) return '';
   const st = result['狀態'] || RESULT_VALID;
   if (st === RESULT_VOID) return '';
   if (st === RESULT_REJECTED) return '退回';
   if (st === RESULT_PENDING) return '待核可';
+  if (st === RESULT_NEED_PHOTO) return '待補照片';
   return '已盤';
 }
 
@@ -142,22 +151,24 @@ function isAbnormal(result) {
 function matchInventoryFilter(value, result, inScope) {
   const st = inventoryState(result);
   if (value === '已盤') return st === '已盤';
-  if (value === '未盤') return inScope && st !== '已盤' && st !== '待核可';
+  if (value === '未盤') return inScope && ['已盤', '待核可', '待補照片'].indexOf(st) === -1;
   if (value === '自行') return st === '已盤' && result['方式'] === INV_SELF;
   if (value === '退回') return st === '退回';
   if (value === '待核可') return st === '待核可';
+  if (value === '待補照片') return st === '待補照片';
   if (value === '異常') return isAbnormal(result);
   return true;
 }
 
 /**
  * 批次進度。scopeKeys：範圍內的資產鍵；results：latestResults()。
- * 回傳 { total, done, self, rejected, abnormal, missing（未盤的鍵，含被退回）, pending（待核可的鍵）, extra（範圍外卻盤到的鍵） }。
+ * 回傳 { total, done, self, rejected, abnormal, missing（未盤的鍵，含被退回）, pending（待核可的鍵）, needPhoto（待補照片的鍵）,
+ *   extra（範圍外卻盤到的鍵） }。
  */
 function batchStats(scopeKeys, results) {
   const scope = {};
   (scopeKeys || []).forEach(function (k) { scope[k] = true; });
-  const s = { total: (scopeKeys || []).length, done: 0, self: 0, rejected: 0, abnormal: 0, missing: [], pending: [], extra: [] };
+  const s = { total: (scopeKeys || []).length, done: 0, self: 0, rejected: 0, abnormal: 0, missing: [], pending: [], needPhoto: [], extra: [] };
   (scopeKeys || []).forEach(function (k) {
     const r = results[k];
     if (inventoryState(r) === '已盤') {
@@ -166,6 +177,8 @@ function batchStats(scopeKeys, results) {
       if (isAbnormal(r)) s.abnormal++;
     } else if (inventoryState(r) === '待核可') {
       s.pending.push(k);
+    } else if (inventoryState(r) === '待補照片') {
+      s.needPhoto.push(k);
     } else {
       s.missing.push(k);
       if (inventoryState(r) === '退回') s.rejected++;
@@ -193,6 +206,7 @@ function validateInventoryInput(type, row, input) {
   if (results.indexOf(input.result) === -1) return '請選擇盤點結果';
   const need = inventoryPhotoSlots(type, row).length;
   const have = input.photoCount || 0;
+  if (input.photoLater) return have ? '先勾選、照片之後補時不要附照片' : '';
   if (have < need) {
     if (!have) return '至少要拍 1 張照片';
     if (!String(input.shortReason || '').trim()) return '需要 ' + need + ' 張照片，目前 ' + have + ' 張；拍不到請填原因（送 Super 核可）';
@@ -224,9 +238,9 @@ function lastValidResults(rows, type, keys) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    BATCH_ACTIVE, BATCH_CLOSED, BATCH_VOID, INV_ONSITE, INV_SELF, RESULT_VALID, RESULT_REJECTED, RESULT_PENDING, RESULT_VOID,
+    BATCH_ACTIVE, BATCH_CLOSED, BATCH_VOID, INV_ONSITE, INV_SELF, RESULT_VALID, RESULT_REJECTED, RESULT_PENDING, RESULT_VOID, RESULT_NEED_PHOTO,
     INVENTORY_RESULTS, INVENTORY_PHOTO_SLOTS, SCOPE_FIELDS, FOLLOW_UP_MAX, inventoryPhotoSlots, cleanScope, scopeText, nextBatchId,
-    isBatchActive, isBatchVoid, followUpName, latestResults, inventoryState, isAbnormal, matchInventoryFilter, batchStats,
+    isBatchActive, isBatchVoid, followUpName, isNewerResult, latestResults, inventoryState, isAbnormal, matchInventoryFilter, batchStats,
     suggestCustodyResult, validateInventoryInput, resultStatusFor, lastValidResults,
   };
 }

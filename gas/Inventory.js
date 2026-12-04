@@ -59,8 +59,7 @@ function inventoryBatches_() {
   const latest = {};
   readRows_(resultSheet_()).forEach(function (r) {
     const k = r['批次編號'] + '\n' + r['資產鍵'];
-    const cur = latest[k];
-    if (!cur || String(r['盤點時間']) > String(cur['盤點時間'])) latest[k] = r;
+    if (isNewerResult(r, latest[k])) latest[k] = r;
   });
   const pending = {};
   Object.keys(latest).forEach(function (k) {
@@ -295,29 +294,124 @@ function inventoryRecord_(payload, actor) {
  * 同一個 submitId 已經存過就直接回傳那一筆（重送不重複）。
  * 批次已結束但盤點時間早於結束時間的照收（關機或沒網路時盤的）；批次作廢則不收。
  */
-function inventorySubmit_(payload, actor) {
+function inventorySubmit_(payload, actor, prepared) {
   const submitId = String(payload.submitId || '').trim();
   if (!/^[A-Za-z0-9-]{8,64}$/.test(submitId)) throw new AppError('BAD_REQUEST', '缺少送出編號');
   const existing = readRows_(resultSheet_()).find(function (r) { return r['送出編號'] === submitId; });
-  if (existing) return { result: publicRow_(existing), linkedBatch: '', repeated: true };
+  if (existing) { trashPrepared_(prepared); return { result: publicRow_(existing), linkedBatch: '', repeated: true }; }
+  try {
+    const type = payload.type;
+    const main = findAssetRows_(type, payload.key)[0];
+    assertCanInventory_(actor, type, main);
+    const at = submitTime_(payload.at);
+    const batch = batchForSubmit_(payload.batchId, type, at);
+    const plan = submitPhotoPlan_(type, main, payload);
+    const saved = savePhotos_({ type: plan.target.type, key: plan.target.key, purpose: '盤點', relatedId: batch['批次編號'] }, plan.list, actor, true, prepared);
+    // 照片編號依照片格位置存（缺的格留空），盤點資料表才對得上
+    const photoIds = plan.slots.map(function () { return ''; });
+    plan.list.forEach(function (p, i) { photoIds[p.slotIndex] = saved[i]['照片編號']; });
+    trashPrepared_(prepared); // 理論上都用掉了；有剩（例如同一張重複）就清掉
+    return writeInventoryResult_(type, main, batch, payload, photoIds, at, submitId, actor);
+  } catch (e) {
+    trashPrepared_(prepared);
+    throw e;
+  }
+}
 
-  const type = payload.type;
-  const main = findAssetRows_(type, payload.key)[0];
-  assertCanInventory_(actor, type, main);
-  const at = submitTime_(payload.at);
-  const batch = batchForSubmit_(payload.batchId, type, at);
-
+/** 照片放哪一格：依裝置送來的格位，同一格重複的放到下一個空格；多的不收。回傳 { slots, list（附 slotIndex、slotName）, target }。 */
+function submitPhotoPlan_(type, main, payload) {
   const slots = inventoryPhotoSlots(type, main);
-  const list = (payload.photos || []).filter(function (p) { return p && p.base64; }).slice(0, slots.length);
-  const target = photoTarget_(type, main);
-  const saved = savePhotos_({ type: target.type, key: target.key, purpose: '盤點', relatedId: batch['批次編號'] }, list, actor, true);
-  // 照片編號依照片格位置存（缺的格留空），盤點資料表才對得上
-  const photoIds = slots.map(function () { return ''; });
-  list.forEach(function (p, i) {
-    const slot = Math.max(0, Math.min(slots.length - 1, parseInt(p.slot, 10) || 0));
-    photoIds[photoIds[slot] ? photoIds.indexOf('') : slot] = saved[i]['照片編號'];
+  const used = slots.map(function () { return false; });
+  const list = [];
+  (payload.photos || []).forEach(function (p) {
+    if (!p || !p.base64) return;
+    let i = Math.max(0, Math.min(slots.length - 1, parseInt(p.slot, 10) || 0));
+    if (used[i]) i = used.indexOf(false);
+    if (i === -1) return;
+    used[i] = true;
+    list.push(Object.assign({}, p, { slotIndex: i, slotName: slots[i] }));
   });
-  return writeInventoryResult_(type, main, batch, payload, photoIds, at, submitId, actor);
+  return { slots: slots, list: list, target: photoTarget_(type, main) };
+}
+
+/**
+ * 排隊前的準備（不佔鎖）：先把照片檔建到雲端硬碟。重送（送出編號已存在）或資料有錯就不建，交給上鎖後的檢查回報。
+ * 回傳 { 指紋: 雲端檔 }。
+ */
+function prepareInventorySubmit_(payload, actor) {
+  try {
+    const submitId = String(payload.submitId || '').trim();
+    if (readRows_(resultSheet_()).some(function (r) { return r['送出編號'] === submitId; })) return {};
+    const main = findAssetRows_(payload.type, payload.key)[0];
+    assertCanInventory_(actor, payload.type, main);
+    const plan = submitPhotoPlan_(payload.type, main, payload);
+    if (!plan.list.length) return {};
+    return preparePhotoFiles_({ type: plan.target.type, key: plan.target.key, purpose: '盤點' }, plan.list);
+  } catch (e) {
+    return {};
+  }
+}
+
+var SUBMIT_MANY_MAX = 5;
+
+/** 一次送多件（背景上傳把排隊的幾件合成一個請求）。payload：{ items: [inventory.submit 的 payload] }；回傳 { results: [{ ok, data } | { ok: false, error }] }。 */
+function prepareInventorySubmitMany_(payload, actor) {
+  return (payload.items || []).slice(0, SUBMIT_MANY_MAX).map(function (it) { return prepareInventorySubmit_(it, actor); });
+}
+
+function inventorySubmitMany_(payload, actor, prepared) {
+  const items = (payload.items || []).slice(0, SUBMIT_MANY_MAX);
+  return {
+    results: items.map(function (it, i) {
+      try {
+        return { ok: true, data: inventorySubmit_(it, actor, (prepared || [])[i]) };
+      } catch (e) {
+        return toErrorResponse(e);
+      }
+    }),
+  };
+}
+
+/**
+ * 先勾選、照片之後補：一次把多件標成「待補照片」（選結果，不附照片；不算已盤、不更新資產）。
+ * payload：{ batchId, type, keys, result, note }。已盤、待核可、已是待補照片的跳過。回傳 { marked, skipped }。
+ */
+function inventoryMarkMany_(payload, actor) {
+  const type = payload.type;
+  const t = importTarget_(type);
+  const batch = requireActiveBatch_(payload.batchId, type);
+  if (INVENTORY_RESULTS[type].indexOf(payload.result) === -1) throw new AppError('BAD_REQUEST', '請選擇盤點結果');
+  const keys = cleanScope({ '資產鍵': payload.keys || [] })['資產鍵'];
+  if (!keys.length) throw new AppError('BAD_REQUEST', '請先勾選要標記的資產');
+  const latest = latestResults(readRows_(resultSheet_()), batch['批次編號']);
+  const byKey = {};
+  readRows_(targetSheet_(t)).forEach(function (r) { const k = assetKey(type, r); if (!byKey[k]) byKey[k] = r; });
+  const nowText = now_();
+  const stamp = nowText.replace(/\D/g, '');
+  const note = String(payload.note || '').trim().slice(0, 500);
+  const method = actor.role === ROLE_USER ? INV_SELF : INV_ONSITE;
+  const rows = [];
+  const skipped = [];
+  keys.forEach(function (k) {
+    const main = byKey[k];
+    if (!main) { skipped.push({ key: k, reason: '找不到' }); return; }
+    try { assertCanInventory_(actor, type, main); } catch (e) { skipped.push({ key: k, reason: e.message }); return; }
+    const st = inventoryState(latest[k]);
+    if (st === '已盤' || st === '待核可' || st === '待補照片') { skipped.push({ key: k, reason: st }); return; }
+    rows.push(stampNew({
+      '結果編號': 'R' + stamp + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(),
+      '批次編號': batch['批次編號'], '類型': type, '資產鍵': k, '結果': payload.result, '實際數量': '',
+      '實際位置': '', '盤點人': actor.email, '盤點時間': nowText, '備註': note,
+      '方式': method, '狀態': RESULT_NEED_PHOTO, '照片編號': '', '退回原因': '', '退回者': '', '退回時間': '',
+    }, actor.email, nowText));
+  });
+  if (rows.length) {
+    appendRows_(resultSheet_(), rows);
+    writeLogs_(actor, rows.map(function (r) {
+      return { action: '盤點（待補照片）', objectType: t.label, key: r['資產鍵'], before: '', after: { 批次: batch['批次編號'], 結果: r['結果'], 狀態: RESULT_NEED_PHOTO } };
+    }), note);
+  }
+  return { marked: rows.length, skipped: skipped };
 }
 
 /** 裝置送來的盤點時間（yyyy-MM-dd HH:mm:ss）；沒有、格式不對或在未來（容許 10 分鐘誤差）就用現在。 */
@@ -445,7 +539,7 @@ function inventoryReject_(payload, actor) {
   const rec = readRows_(sh).find(function (r) { return r['結果編號'] === payload.resultId; });
   if (!rec) throw new AppError('NOT_FOUND', '找不到這筆盤點結果');
   const st = rec['狀態'] || RESULT_VALID;
-  if (st !== RESULT_VALID && st !== RESULT_PENDING) throw new AppError('BAD_REQUEST', '這筆結果已經退回或作廢');
+  if ([RESULT_VALID, RESULT_PENDING, RESULT_NEED_PHOTO].indexOf(st) === -1) throw new AppError('BAD_REQUEST', '這筆結果已經退回或作廢');
   if (st === RESULT_PENDING && actor.role !== ROLE_SUPER) throw new AppError('FORBIDDEN', '待核可的結果只有 Super 能處理');
   const nowText = now_();
   const result = applyChanges(rec, { '狀態': RESULT_REJECTED, '退回原因': reason, '退回者': actor.email, '退回時間': nowText },

@@ -33,7 +33,10 @@ function actions_() {
     'inventory.active': { perm: 'inventory.self', handler: inventoryActive_ },
     'inventory.photo': { perm: 'inventory.self', write: true, handler: inventoryPhoto_ },
     'inventory.record': { perm: 'inventory.self', write: true, handler: inventoryRecord_ },
-    'inventory.submit': { perm: 'inventory.self', write: true, handler: inventorySubmit_ },
+    // prepare：上鎖前先做（建雲端檔），不必讓其他人排隊等
+    'inventory.submit': { perm: 'inventory.self', write: true, prepare: prepareInventorySubmit_, handler: inventorySubmit_ },
+    'inventory.submitMany': { perm: 'inventory.self', write: true, prepare: prepareInventorySubmitMany_, handler: inventorySubmitMany_ },
+    'inventory.markMany': { perm: 'inventory.record', write: true, handler: inventoryMarkMany_ },
     'inventory.approve': { perm: 'inventory.approve', write: true, handler: inventoryApprove_ },
     'inventory.voidBatch': { perm: 'inventory.approve', write: true, handler: inventoryVoidBatch_ },
     'inventory.restoreBatch': { perm: 'inventory.approve', write: true, handler: inventoryRestoreBatch_ },
@@ -152,10 +155,15 @@ function handleRequest_(req) {
     return { ok: true, data: cachedResponse_(req, actor, function () { return def.handler(req.payload || {}, actor); }) };
   }
 
+  const prepared = def.prepare ? def.prepare(req.payload || {}, actor) : undefined;
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(20000)) throw new AppError('LOCK_TIMEOUT');
+  if (!lock.tryLock(30000)) {
+    if (req.action === 'inventory.submit') trashPrepared_(prepared);
+    if (req.action === 'inventory.submitMany') (prepared || []).forEach(trashPrepared_);
+    throw new AppError('LOCK_TIMEOUT');
+  }
   try {
-    return { ok: true, data: def.handler(req.payload || {}, actor) };
+    return { ok: true, data: def.handler(req.payload || {}, actor, prepared) };
   } finally {
     // 寫入後（失敗也算，可能寫了一半）讓所有快取的讀取結果失效
     bumpDataVersion_();

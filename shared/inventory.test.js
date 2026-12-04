@@ -102,3 +102,23 @@ test('作廢批次的結果當作沒有；補盤範圍用資產鍵；最近盤�
   assert.strictEqual(last.A['結果'], '損壞');
   assert.strictEqual(last.B, null);
 });
+
+test('先勾選後補照片：待補照片不算已盤、不算未盤、單獨統計；不能附照片', () => {
+  const results = { A: R('A', '正常', { '狀態': '待補照片' }), B: R('B', '正常') };
+  const s = inv.batchStats(['A', 'B', 'C'], results);
+  assert.deepStrictEqual([s.done, s.needPhoto, s.missing], [1, ['A'], ['C']]);
+  assert.strictEqual(inv.inventoryState(results.A), '待補照片');
+  assert.strictEqual(inv.matchInventoryFilter('未盤', results.A, true), false);
+  assert.strictEqual(inv.matchInventoryFilter('待補照片', results.A, true), true);
+  assert.strictEqual(inv.validateInventoryInput('FIXED', {}, { result: '正常', photoCount: 0, photoLater: true }), '');
+  assert.strictEqual(inv.validateInventoryInput('FIXED', {}, { result: '正常', photoCount: 1, photoLater: true }), '先勾選、照片之後補時不要附照片');
+});
+
+test('待補照片只是佔位：晚到但時間較早的完整結果仍取代它；佔位不蓋掉已盤', () => {
+  const mark = R('A', '正常', { '結果編號': 'RA9', '狀態': '待補照片', '盤點時間': '2026-12-04 13:00:00' });
+  const late = R('A', '正常', { '結果編號': 'RA1', '盤點時間': '2026-12-04 10:00:00' });
+  assert.strictEqual(inv.latestResults([mark, late], 'B1')['A'], late);
+  assert.strictEqual(inv.latestResults([late, mark], 'B1')['A'], late);
+  const rejected = R('A', '正常', { '狀態': '退回', '盤點時間': '2026-12-04 09:00:00' });
+  assert.strictEqual(inv.latestResults([rejected, mark], 'B1')['A'], mark, '退回後再標待補照片：以標記為準');
+});

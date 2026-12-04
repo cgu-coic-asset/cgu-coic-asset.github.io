@@ -41,6 +41,21 @@ function photoFileName(purpose, date, seq) {
   return purpose + '_' + date + '_' + seq + '.jpg';
 }
 
+/**
+ * 盤點照片檔名：「資產編號_格位_日期.jpg」（例：0343360037_全貌_20261204.jpg），檔案拿出系統也看得懂。
+ * 同一件同一天同格位已有就加「_2」「_3」。names：該資產資料夾已有的檔名。
+ */
+function inventoryPhotoName(key, slot, date, names) {
+  const safe = function (s) { return String(s || '').replace(/[\\\/:*?"<>|\s]+/g, '-'); };
+  const base = safe(key) + '_' + safe(slot || '照片') + '_' + date;
+  const have = {};
+  (names || []).forEach(function (n) { have[String(n)] = true; });
+  if (!have[base + '.jpg']) return base + '.jpg';
+  let i = 2;
+  while (have[base + '_' + i + '.jpg']) i++;
+  return base + '_' + i + '.jpg';
+}
+
 /** EXIF 時間「2023:09:19 14:03:22」轉成「2023-09-19 14:03:22」；看不懂回傳空字串。 */
 function normalizeExifDate(text) {
   const m = String(text || '').trim().match(/^(\d{4})[:\-\/](\d{2})[:\-\/](\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
@@ -62,6 +77,7 @@ function photoCounts(photoRows) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
+    inventoryPhotoName,
     PHOTO_PURPOSES, PHOTO_MAX_BYTES, PHOTO_ACTIVE, PHOTO_VOID, photoAssetKey, photoFolderPath, nextPhotoSeq,
     photoFileName, normalizeExifDate, photoCounts,
   };

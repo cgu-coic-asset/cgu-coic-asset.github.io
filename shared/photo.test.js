@@ -40,3 +40,10 @@ test('統計：只算有效照片，依類型與鍵分開', () => {
   ]);
   assert.deepStrictEqual(c, { 'FIXED:A': { 建檔: 2, 盤點: 1 }, 'CUSTODY:A': { 建檔: 1 } });
 });
+
+test('盤點照片檔名：資產編號_格位_日期，重複加序號，去掉不能用的字元', () => {
+  const { inventoryPhotoName } = require('./photo.js');
+  assert.strictEqual(inventoryPhotoName('0343360037', '全貌', '20261204', []), '0343360037_全貌_20261204.jpg');
+  assert.strictEqual(inventoryPhotoName('0343360037', '全貌', '20261204', ['0343360037_全貌_20261204.jpg', '0343360037_全貌_20261204_2.jpg']), '0343360037_全貌_20261204_3.jpg');
+  assert.strictEqual(inventoryPhotoName('A/B C', '編號貼紙', '20261204', []), 'A-B-C_編號貼紙_20261204.jpg');
+});

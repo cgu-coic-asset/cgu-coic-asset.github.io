@@ -351,6 +351,7 @@ const routes = [
   { re: /^#\/inventory$/, view: viewInventory, perm: 'inventory.record' },
   { re: /^#\/inventory\/([^/]+)$/, view: viewBatch, perm: 'inventory.record' },
   { re: /^#\/inventory\/([^/]+)\/scan$/, view: viewBatchScan, perm: 'inventory.record' },
+  { re: /^#\/inventory\/([^/]+)\/photos$/, view: viewPhotoBench, perm: 'inventory.record' },
   { re: /^#\/cases$/, view: viewCases, perm: 'case.open' },
   { re: /^#\/clearance$/, view: viewClearance, perm: 'clearance.view' },
   { re: /^#\/cases\/([^/]+)$/, view: viewCase, perm: 'case.open' },
@@ -976,6 +977,7 @@ function inventoryChips(result) {
   if (!st) return '';
   if (st === '退回') return '<span class="chip bad" title="' + esc(result['退回原因'] || '') + '">盤點被退回</span>';
   if (st === '待核可') return '<span class="chip warn" title="' + esc(result['照片不足原因'] || '') + '">已盤・照片不足待核可</span>';
+  if (st === '待補照片') return '<span class="chip warn">已勾選・待補照片</span>';
   return '<span class="chip ' + (isAbnormal(result) ? 'warn' : 'ok') + '">已盤 ' + esc(result['結果']) +
     (result['實際數量'] ? ' ' + esc(result['實際數量']) : '') + '</span>' +
     (result['方式'] === INV_SELF ? '<span class="chip">自行盤點</span>' : '');
@@ -1692,7 +1694,7 @@ function renderAssetList(type, data, ui) {
     sel('fCase', '異常案件', [{ value: '處理中', label: '異常案件：處理中' }], '<option value="">異常案件：不限</option>') +
     (type === 'ITEM' ? sel('fLoan', '借用', [{ value: '借出中', label: '借用：借出中' }, { value: '逾期', label: '借用：逾期未還' }], '<option value="">借用：不限</option>') : '') +
     (data.inventory ? sel('fInv', '盤點', [{ value: '已盤', label: '本次已盤' }, { value: '未盤', label: '本次未盤（範圍內）' }, { value: '自行', label: '自行盤點' },
-      { value: '退回', label: '被退回' }, { value: '待核可', label: '照片不足待核可' }, { value: '異常', label: '結果異常' }], '<option value="">盤點（' + esc(data.inventory.batch['名稱']) + '）：不限</option>') : '') +
+      { value: '退回', label: '被退回' }, { value: '待補照片', label: '已勾選待補照片' }, { value: '待核可', label: '照片不足待核可' }, { value: '異常', label: '結果異常' }], '<option value="">盤點（' + esc(data.inventory.batch['名稱']) + '）：不限</option>') : '') +
     '<label class="radio"><input type="checkbox" data-c="已移位"' + (f['已移位'] ? ' checked' : '') + '> 只看實際位置和清冊不同</label>' +
     '<label class="radio"><input type="checkbox" data-c="待確認"' + (f['待確認'] ? ' checked' : '') + '> 只看清冊沒有（待確認）</label>' +
     '</div><div class="row spread" style="margin-top:14px"><button type="button" id="fReset">清除全部</button>' +
@@ -1912,11 +1914,14 @@ function invDb() {
   if (!invDbPromise) {
     invDbPromise = new Promise((resolve, reject) => {
       if (!window.indexedDB) { reject(new Error('這個瀏覽器不能在本機存資料')); return; }
-      const req = indexedDB.open(INV_DB, 1);
+      // 版本 2：加照片匣（tray，電腦補照片工作台匯入的照片）與工作台配對（work）
+      const req = indexedDB.open(INV_DB, 2);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('queue')) db.createObjectStore('queue', { keyPath: 'submitId' });
+        if (!db.objectStoreNames.contains('tray')) db.createObjectStore('tray', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('work')) db.createObjectStore('work', { keyPath: 'id' });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error || new Error('無法開啟本機資料庫'));
@@ -1948,6 +1953,14 @@ const invAll = (store) => invTx([store], 'readonly', (s) => s[store].getAll());
 const invPut = (store, obj) => invTx([store], 'readwrite', (s) => { s[store].put(obj); });
 const invDel = (store, id) => invTx([store], 'readwrite', (s) => { s[store].delete(id); });
 
+/** 上傳成功：照片匣裡這次送出用到的照片刪掉（已在系統裡）。 */
+async function trayUploaded(submitId) {
+  const used = (await invAll('tray')).filter((p) => p.submitId === submitId);
+  if (!used.length) return;
+  await invTx(['tray'], 'readwrite', (st) => { used.forEach((p) => st.tray.delete(p.id)); });
+  if (window.wbOnUploaded) window.wbOnUploaded(used.map((p) => p.id));
+}
+
 function newSubmitId() {
   const r = window.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
   return 'S' + r.replace(/[^A-Za-z0-9-]/g, '');
@@ -1963,6 +1976,8 @@ const invQueue = { items: [], drafts: [], running: false, timer: null, loaded: f
 /** 重試的錯誤：網路、逾時、忙碌、系統暫時錯誤。其他（資料有問題）停下來等人處理。 */
 const QUEUE_RETRY_CODES = new Set(['NETWORK', 'TIMEOUT', 'LOCK_TIMEOUT', 'INTERNAL']);
 const QUEUE_MAX_AUTO_TRIES = 8;
+const QUEUE_GROUP_MAX = 5;
+const QUEUE_GROUP_BYTES = 6 * 1024 * 1024; // base64 後約 8 MB
 
 async function queueLoad() {
   try {
@@ -2014,37 +2029,65 @@ async function queueRun() {
   try {
     for (;;) {
       const now = Date.now();
-      const next = myQueueItems().find((q) => q.status !== '失敗' && (!q.retryAt || q.retryAt <= now));
-      if (!next) break;
-      next.status = '上傳中';
-      queueChanged();
-      try {
-        const photos = [];
-        for (const p of next.photos) photos.push({ slot: p.slot, base64: await blobToBase64(p.blob), takenAt: p.takenAt, originalName: p.originalName });
-        const r = await api('inventory.submit', Object.assign({}, next.payload, { submitId: next.submitId, at: next.at, photos }), { timeout: 180000, quiet: true });
-        await invDel('queue', next.submitId);
-        invQueue.items = invQueue.items.filter((q) => q !== next);
-        doneTypes.add(next.payload.type);
-        if (r.linkedBatch) doneTypes.add('FIXED');
-        if (r.result && r.result['狀態'] === RESULT_PENDING) toast(next.label + '：已上傳，照片不足待 Super 核可');
-      } catch (e) {
-        next.tries = (next.tries || 0) + 1;
-        next.error = e.message;
-        next.errorAt = localTimeText(new Date());
-        if (e.code === 'UNAUTHENTICATED') {
-          next.status = '待上傳';
-          next.error = '登入過期，重新登入後會繼續上傳';
-        } else if (QUEUE_RETRY_CODES.has(e.code) && next.tries < QUEUE_MAX_AUTO_TRIES) {
-          next.status = '待上傳';
-          next.retryAt = Date.now() + Math.min(120000, 5000 * Math.pow(2, next.tries - 1));
-        } else {
-          next.status = '失敗';
-          toast(next.label + ' 上傳失敗：' + e.message + '（資料仍在這台裝置）', true);
-        }
-        try { await invPut('queue', next); } catch (err) { /* 記狀態失敗不影響資料本身 */ }
-        queueChanged();
-        if (e.code === 'UNAUTHENTICATED' || e.code === 'NETWORK') break;
+      // 一次最多 5 件、照片合計約 8 MB：省下每件各自連線與排隊的時間
+      const ready = myQueueItems().filter((q) => q.status !== '失敗' && (!q.retryAt || q.retryAt <= now));
+      if (!ready.length) break;
+      const group = [];
+      let bytes = 0;
+      for (const q of ready) {
+        const size = q.photos.reduce((n, p) => n + (p.blob ? p.blob.size : 0), 0);
+        if (group.length && (group.length >= QUEUE_GROUP_MAX || bytes + size > QUEUE_GROUP_BYTES)) break;
+        group.push(q);
+        bytes += size;
       }
+      group.forEach((q) => { q.status = '上傳中'; });
+      queueChanged();
+      let results;
+      let stop = false;
+      try {
+        const items = [];
+        for (const q of group) {
+          const photos = [];
+          for (const p of q.photos) photos.push({ slot: p.slot, base64: await blobToBase64(p.blob), takenAt: p.takenAt, originalName: p.originalName });
+          items.push(Object.assign({}, q.payload, { submitId: q.submitId, at: q.at, photos }));
+        }
+        results = (await api('inventory.submitMany', { items }, { timeout: 240000, quiet: true })).results;
+      } catch (e) {
+        // 整個請求失敗（斷線、逾時…）：這幾件都照錯誤處理
+        results = group.map(() => ({ ok: false, error: { code: e.code, message: e.message } }));
+      }
+      for (let i = 0; i < group.length; i++) {
+        const q = group[i];
+        const res = results[i] || { ok: false, error: { code: 'INTERNAL', message: '系統沒有回覆這一件' } };
+        if (res.ok) {
+          await invDel('queue', q.submitId);
+          invQueue.items = invQueue.items.filter((x) => x !== q);
+          await trayUploaded(q.submitId).catch(() => {});
+          doneTypes.add(q.payload.type);
+          if (res.data.linkedBatch) doneTypes.add('FIXED');
+          if (res.data.result && res.data.result['狀態'] === RESULT_PENDING) toast(q.label + '：已上傳，照片不足待 Super 核可');
+          continue;
+        }
+        const code = res.error.code;
+        q.tries = (q.tries || 0) + 1;
+        q.error = res.error.message || ERROR_MESSAGES.INTERNAL;
+        q.errorAt = localTimeText(new Date());
+        if (code === 'UNAUTHENTICATED') {
+          q.status = '待上傳';
+          q.error = '登入過期，重新登入後會繼續上傳';
+          stop = true;
+        } else if (QUEUE_RETRY_CODES.has(code) && q.tries < QUEUE_MAX_AUTO_TRIES) {
+          q.status = '待上傳';
+          q.retryAt = Date.now() + Math.min(120000, 5000 * Math.pow(2, q.tries - 1));
+          if (code === 'NETWORK') stop = true;
+        } else {
+          q.status = '失敗';
+          toast(q.label + ' 上傳失敗：' + q.error + '（資料仍在這台裝置）', true);
+        }
+        try { await invPut('queue', q); } catch (err) { /* 記狀態失敗不影響資料本身 */ }
+      }
+      queueChanged();
+      if (stop) break;
     }
   } finally {
     invQueue.running = false;
@@ -2258,10 +2301,19 @@ async function viewBatch(view, params) {
   const link = (k, text) => '<a href="#/asset/' + prefix + '/' + encodeURIComponent(k) + '">' + text + '</a>';
   const code = (k) => { const r = byKey[k]; return type === 'CUSTODY' && r ? r['材料編號'] : type === 'ITEM' && r ? (r['系所編號'] || k) : k; };
   const where = (k) => byKey[k] ? '｜' + esc(currentLocation(byKey[k]) || '位置未填') + (byKey[k]['保管人姓名'] ? '｜' + esc(byKey[k]['保管人姓名']) : '') : '';
-  const missLi = (k) => '<li>' + link(k, '<strong>' + esc(name(k)) + '</strong>') + '<div class="meta">' + esc(code(k)) + where(k) +
+  const canMark = active && !voided;
+  const missLi = (k) => '<li>' + (canMark && byKey[k] && !localInvState(id, type, k) ? '<label class="radio" style="float:right"><input type="checkbox" data-pick="' + esc(k) + '"> 勾選</label>' : '') +
+    link(k, '<strong>' + esc(name(k)) + '</strong>') + '<div class="meta">' + esc(code(k)) + where(k) +
     (inventoryState(latest[k]) === '退回' ? '｜<span class="chip bad">被退回：' + esc(latest[k]['退回原因']) + '</span>' : '') + '</div>' +
     (localInvState(id, type, k) ? '<div class="row chips">' + localInvChip(id, type, k) + '</div>'
       : active && byKey[k] ? '<div class="row"><button type="button" class="small primary" data-inv="' + esc(k) + '">盤點</button></div>' : '') + '</li>';
+  const needLi = (k) => {
+    const r = latest[k];
+    return '<li>' + link(k, '<strong>' + esc(name(k)) + '</strong>') + '<div class="meta">' + esc(code(k)) + where(k) + '｜' + esc(r['盤點時間']) + '｜' +
+      esc(managerLabel(r['盤點人'], data.managers) || r['盤點人']) + '</div><div class="row chips"><span class="chip warn">待補照片・' + esc(r['結果']) + '</span>' +
+      (localInvState(id, type, k) ? localInvChip(id, type, k) : active && byKey[k] ? '<button type="button" class="small primary" data-fill="' + esc(k) + '">補照片</button>' +
+        '<button type="button" class="small" data-reject="' + esc(r['結果編號']) + '">取消勾選</button>' : '') + '</div></li>';
+  };
   const pendLi = (k) => {
     const r = latest[k];
     const photos = String(r['照片編號'] || '').split(',').filter(Boolean);
@@ -2295,18 +2347,25 @@ async function viewBatch(view, params) {
     (voided ? '<div class="card" style="border-color:var(--bad)"><strong>已作廢，不算正式盤點</strong><div class="meta">原因：' + esc(b['作廢原因']) + '</div>' +
       (isSuper ? '<div class="row" style="margin-top:8px"><button type="button" id="bRestore">還原</button><button type="button" id="bPurge">永久刪除</button></div>' : '') + '</div>' : '') +
     '<div class="card"><div class="row spread"><strong>進度 ' + st.done + '／' + st.total + '（' + pct + '%）' + (queued.length ? '，另 ' + queued.length + ' 件待上傳' : '') + '</strong>' +
-    '<span class="row">' + (active ? '<a class="btn primary" href="#/inventory/' + encodeURIComponent(id) + '/scan">連續掃描盤點</a><button type="button" id="bClose">結束批次</button>' : '') +
+    '<span class="row">' + (active ? '<a class="btn primary" href="#/inventory/' + encodeURIComponent(id) + '/scan">連續掃描盤點</a>' +
+      '<a class="btn" href="#/inventory/' + encodeURIComponent(id) + '/photos">電腦補照片</a><button type="button" id="bClose">結束批次</button>' : '') +
     (type === 'FIXED' && !voided ? '<a class="btn" href="#/selfcheck/' + encodeURIComponent(id) + '">盤點資料表</a>' : '') +
     (isSuper && !voided ? '<button type="button" id="bVoid">作廢（測試批次）</button>' : '') + '</span></div>' +
     '<div class="progress"><div style="width:' + pct + '%"></div></div>' +
     '<div class="row chips" style="margin-top:8px"><span class="chip warn">未盤 ' + missing.length + '</span>' +
+    (st.needPhoto.length ? '<span class="chip warn">待補照片 ' + st.needPhoto.length + '</span>' : '') +
     (st.pending.length ? '<span class="chip warn">待核可 ' + st.pending.length + '</span>' : '') + '<span class="chip">自行盤點 ' + st.self + '</span>' +
     '<span class="chip bad">被退回 ' + st.rejected + '</span><span class="chip warn">結果異常 ' + st.abnormal + '</span>' +
     (st.extra.length ? '<span class="chip">範圍外盤到 ' + st.extra.length + '</span>' : '') + '</div>' +
-    '<p class="meta muted" style="margin:8px 0 0">資產清單可用「盤點」篩選看本次已盤、未盤、待核可、自行盤點、被退回、結果異常。</p></div>' +
+    '<p class="meta muted" style="margin:8px 0 0">資產清單可用「盤點」篩選看本次已盤、未盤、待補照片、待核可、自行盤點、被退回、結果異常。「待補照片」不算已盤。</p></div>' +
+    (st.needPhoto.length ? '<div class="card"><div class="row spread"><h2>已勾選・待補照片（' + st.needPhoto.length + '）</h2>' +
+      (active ? '<a class="btn small" href="#/inventory/' + encodeURIComponent(id) + '/photos">到電腦補照片</a>' : '') + '</div><ul class="list">' + st.needPhoto.map(needLi).join('') + '</ul></div>' : '') +
     (st.pending.length ? '<div class="card"><h2>照片不足・待 Super 核可（' + st.pending.length + '）</h2><ul class="list">' + st.pending.map(pendLi).join('') + '</ul></div>' : '') +
     (queued.length ? '<div class="card"><h2>這台裝置待上傳（' + queued.length + '）</h2><ul class="list">' + queued.map(missLi).join('') + '</ul></div>' : '') +
-    '<div class="card"><h2>未盤（' + missing.length + '）</h2><ul class="list">' + (missing.map(missLi).join('') || '<li class="muted">範圍內全部盤完。</li>') + '</ul></div>' +
+    '<div class="card"><div class="row spread"><h2>未盤（' + missing.length + '）</h2>' + (canMark && missing.length ? '<label class="radio"><input type="checkbox" id="pickAll"> 全選</label>' : '') + '</div>' +
+    (canMark && missing.length ? '<div class="row" id="markBar" hidden style="margin-bottom:8px"><span id="markCount"></span><select id="markResult">' +
+      INVENTORY_RESULTS[type].map((r) => '<option>' + r + '</option>').join('') + '</select><button type="button" class="primary small" id="markBtn">標記已盤・照片之後補</button></div>' : '') +
+    '<ul class="list">' + (missing.map(missLi).join('') || '<li class="muted">範圍內全部盤完。</li>') + '</ul></div>' +
     '<div class="card"><h2>盤點結果（' + data.results.length + '）</h2><ul class="list">' + (results || '<li class="muted">還沒有結果。</li>') + '</ul></div>' +
     '<a class="btn" href="#/inventory">回盤點</a>';
   const again = () => { state.viewSeq++; viewBatch(view, params); };
@@ -2321,7 +2380,25 @@ async function viewBatch(view, params) {
   view.querySelectorAll('[data-inv]').forEach((btn) => {
     btn.onclick = () => inventoryDialog(type, byKey[btn.dataset.inv], [b], () => {}, { onClose: (saved) => { if (saved) again(); } });
   });
-  if ($('#bClose')) $('#bClose').onclick = () => closeBatchDialog(b, missing.concat(queued), st.pending.length, queued.length, again);
+  if ($('#bClose')) $('#bClose').onclick = () => closeBatchDialog(b, missing.concat(queued), st.pending.length, queued.length, again, st.needPhoto);
+  const picks = () => [...view.querySelectorAll('[data-pick]:checked')].map((x) => x.dataset.pick);
+  const syncBar = () => { if ($('#markBar')) { $('#markBar').hidden = !picks().length; $('#markCount').textContent = '已勾 ' + picks().length + ' 件'; } };
+  view.querySelectorAll('[data-pick]').forEach((x) => { x.onchange = syncBar; });
+  if ($('#pickAll')) $('#pickAll').onchange = () => { view.querySelectorAll('[data-pick]').forEach((x) => { x.checked = $('#pickAll').checked; }); syncBar(); };
+  if ($('#markBtn')) $('#markBtn').onclick = async (ev) => {
+    const keys = picks();
+    if (!confirm('把 ' + keys.length + ' 件標成「已盤・待補照片」（結果：' + $('#markResult').value + '）？\n照片補齊前不算已盤，也不會印在盤點資料表。')) return;
+    ev.target.disabled = true;
+    try {
+      const r = await api('inventory.markMany', { batchId: id, type, keys, result: $('#markResult').value });
+      toast('已標記 ' + r.marked + ' 件' + (r.skipped.length ? '，跳過 ' + r.skipped.length + ' 件（' + r.skipped.map((x) => x.key + ' ' + x.reason).slice(0, 3).join('、') + '）' : ''));
+      again();
+    } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+  };
+  view.querySelectorAll('[data-fill]').forEach((btn) => {
+    const k = btn.dataset.fill;
+    btn.onclick = () => inventoryDialog(type, byKey[k], [b], () => {}, { prefill: { result: latest[k]['結果'], note: latest[k]['備註'] }, onClose: (saved) => { if (saved) again(); } });
+  });
   if ($('#bVoid')) $('#bVoid').onclick = async () => {
     const reason = prompt('作廢「' + b['名稱'] + '」？\n作廢後這批次的結果全部不算正式盤點（不進盤點資料表、資產的最近盤點改回之前的），資料與照片保留，可以還原。\n請填原因（例：測試用）：');
     if (!reason || !reason.trim()) return;
@@ -2362,9 +2439,11 @@ async function viewBatch(view, params) {
 }
 
 /** 結束批次：未盤的可一併轉到新的補盤批次，原批次就能結案。 */
-function closeBatchDialog(b, missingKeys, pendingCount, queuedCount, after) {
+function closeBatchDialog(b, missOnly, pendingCount, queuedCount, after, needPhotoKeys) {
   const dlg = $('#dialog');
   const form = $('#dialogForm');
+  const needN = (needPhotoKeys || []).length;
+  const missingKeys = missOnly.concat(needPhotoKeys || []);
   const n = missingKeys.length;
   form.innerHTML = '<h2>結束「' + esc(b['名稱']) + '」</h2>' +
     (n ? '<label class="row"><input type="checkbox" id="cfFollow" checked> 未盤的 ' + n + ' 件轉到新的補盤批次</label>' +
@@ -2373,6 +2452,7 @@ function closeBatchDialog(b, missingKeys, pendingCount, queuedCount, after) {
       : '<p>範圍內都盤完了。</p>') +
     '<ul class="meta">' +
     (n ? '<li>不轉的話，這 ' + n + ' 件在這批次保持未盤。</li>' : '') +
+    (needN ? '<li><strong>還有 ' + needN + ' 件「已勾選・待補照片」</strong>，不算已盤；' + (n ? '已包含在上面要轉補盤的件數裡。' : '') + '</li>' : '') +
     (pendingCount ? '<li>待核可 ' + pendingCount + ' 件：結束後 Super 仍可核可或退回。</li>' : '') +
     (queuedCount ? '<li>這台裝置還有 ' + queuedCount + ' 件待上傳：只要是結束前盤的，之後上傳仍會算在這批次。</li>' : '') +
     '<li>其他人的手機若還有沒上傳的，也一樣：結束前盤的照收。</li></ul>' +
@@ -2562,6 +2642,9 @@ function inventoryDialog(type, row, batches, done, opts) {
   form.querySelectorAll('input:not([type=file]), select').forEach((el) => {
     el.addEventListener('input', () => { clearTimeout(fieldTimer); fieldTimer = setTimeout(() => saveDraft().catch(() => {}), 400); });
   });
+  const pre = (opts && opts.prefill) || {};
+  if (pre.result && results.indexOf(pre.result) !== -1) $('#iResult').value = pre.result;
+  if (pre.note) $('#iNote').value = pre.note;
   invGet('drafts', draftId).then((d) => {
     if (d && Object.keys(d.photos || {}).length) {
       Object.keys(d.photos).forEach((i) => { if (Number(i) < slots.length) photos[Number(i)] = d.photos[i]; });
@@ -2671,6 +2754,586 @@ function inventoryDialog(type, row, batches, done, opts) {
       toast(e.message, true);
     }
   };
+}
+
+// ----- 電腦補照片工作台（M1-16）-----
+//
+// 照片來源不一（手機傳來、學生拍好集中），也不照順序拍，所以：
+// 1. 照片一次拖進「照片匣」：匯入就縮成長邊 1280 存在這台電腦（IndexedDB），關機不丟。
+// 2. 右邊選品項，按格子或在大圖裡按 1／2／3 把照片放進去；大圖可滑動換張、放大看局部。
+// 3. 背景找照片裡的 QR 貼紙，找到就放進那件的「編號貼紙」格當建議（虛線，按「採用」才算）；
+//    同一時間（前後 2 分鐘）拍的列為「候選」。找不到也沒關係，照樣手動配。
+// 4. 送出走同一個背景上傳佇列；上傳成功後照片匣裡用到的照片自動刪除。檔名由系統改成「資產編號_格位_日期.jpg」。
+
+const WB_NEAR_MS = 2 * 60 * 1000;
+
+function photoTimeMs(p) {
+  const t = Date.parse(String(p.takenAt || '').replace(' ', 'T'));
+  return isNaN(t) ? (p.lastModified || p.addedAt || 0) : t;
+}
+
+async function viewPhotoBench(view, params) {
+  const id = params[0];
+  view.innerHTML = '<h1>電腦補照片</h1><p class="muted">載入中…</p>';
+  const seq = state.viewSeq;
+  let data, assets;
+  try {
+    data = await api('inventory.batch', { id });
+    assets = await loadAssets(data.batch['類型']);
+  } catch (e) {
+    view.innerHTML = '<h1>電腦補照片</h1><div class="card"><p>' + esc(e.message) + '</p></div><a class="btn" href="#/inventory">回盤點</a>';
+    return;
+  }
+  const b = data.batch;
+  const type = b['類型'];
+  if (!isBatchActive(b)) {
+    view.innerHTML = '<h1>電腦補照片</h1><div class="card"><p>這個批次已經不是進行中，不能再補照片。</p></div><a class="btn" href="#/inventory/' + encodeURIComponent(id) + '">回批次</a>';
+    return;
+  }
+  const owner = state.me.email;
+  const workId = owner + '|' + id;
+  let work, tray;
+  try {
+    work = (await invGet('work', workId)) || { id: workId, assign: {}, suggest: {} };
+    tray = (await invAll('tray')).filter((p) => p.owner === owner && p.batchId === id);
+  } catch (e) {
+    view.innerHTML = '<h1>電腦補照片</h1><div class="card"><p>這個瀏覽器不能在本機存資料（可能是私密瀏覽），工作台需要本機存檔才不會在關機時遺失照片。請改用一般視窗。</p></div>';
+    return;
+  }
+  if (seq !== state.viewSeq) return;
+  const rows = assets.rows;
+  const byKey = {};
+  rows.forEach((r) => { byKey[assetKey(type, r)] = r; });
+  const scope = scopeKeys(type, rows, b);
+  const latest = latestResults(data.results, id);
+  const keys = Object.keys(scope).concat(Object.keys(latest).filter((k) => !scope[k] && byKey[k]));
+  const slotsOf = (k) => inventoryPhotoSlots(type, byKey[k]);
+  const code = (k) => { const r = byKey[k]; return type === 'CUSTODY' && r ? r['材料編號'] : type === 'ITEM' && r ? (r['系所編號'] || k) : k; };
+  const ui = { trayFilter: storeGet('wb.trayFilter') || '未使用', itemFilter: '缺照片', q: '', cur: null, target: null, fields: {} };
+  const urls = new Map();
+  const thumbUrl = (p) => { if (!urls.has(p.id)) urls.set(p.id, URL.createObjectURL(p.thumb || p.blob)); return urls.get(p.id); };
+  const alive = () => seq === state.viewSeq;
+
+  // ---- 配對 ----
+  const usedBy = () => {
+    const m = {};
+    Object.keys(work.assign).forEach((k) => (work.assign[k] || []).forEach((pid, i) => { if (pid) m[pid] = { key: k, slot: i }; }));
+    return m;
+  };
+  const saveWork = () => invPut('work', work).catch((e) => toast('本機存檔失敗：' + e.message, true));
+  const assign = (k, slot, pid, suggested) => {
+    Object.keys(work.assign).forEach((kk) => {
+      const a = work.assign[kk];
+      a.forEach((x, i) => { if (x === pid) { a[i] = ''; (work.suggest[kk] || [])[i] = false; } });
+    });
+    const n = slotsOf(k).length;
+    work.assign[k] = work.assign[k] || new Array(n).fill('');
+    work.suggest[k] = work.suggest[k] || new Array(n).fill(false);
+    work.assign[k][slot] = pid;
+    work.suggest[k][slot] = !!suggested;
+    saveWork();
+  };
+  const unassign = (k, slot) => {
+    if (!work.assign[k]) return;
+    work.assign[k][slot] = '';
+    if (work.suggest[k]) work.suggest[k][slot] = false;
+    saveWork();
+  };
+  const assignedCount = (k) => (work.assign[k] || []).filter(Boolean).length;
+  const itemState = (k) => inventoryState(latest[k]);
+  const needs = (k) => ['', '退回', '待補照片'].indexOf(itemState(k)) !== -1 && !localInvState(id, type, k);
+
+  // ---- 版面 ----
+  view.innerHTML = '<h1>電腦補照片：' + esc(b['名稱']) + '</h1>' +
+    '<p class="meta muted">把照片拖進左邊照片匣（可一次幾百張），右邊選品項後，點格子再點照片，或打開大圖按 1／2／3 放進格子。照片只存在這台電腦，送出後在背景上傳，上傳完自動從照片匣移除。</p>' +
+    '<div class="wb"><section class="card wb-tray" id="wbTray">' +
+    '<div class="row spread"><h2>照片匣 <span id="wbTrayCount"></span></h2><span class="row">' +
+    '<select id="wbTrayFilter">' + ['未使用', '候選', '有 QR', '已使用', '全部'].map((f) => '<option' + (f === ui.trayFilter ? ' selected' : '') + '>' + f + '</option>').join('') + '</select>' +
+    '<button type="button" class="primary small" id="wbAdd">＋ 加入照片</button><input id="wbFiles" type="file" accept="image/*" multiple hidden></span></div>' +
+    '<p class="meta" id="wbMsg">也可以直接把照片檔拖到這裡。</p><div class="wb-grid" id="wbGrid"></div>' +
+    '<div class="row" style="margin-top:8px"><button type="button" class="small" id="wbClear">清空未使用的照片</button></div></section>' +
+    '<section class="wb-side"><div class="card" id="wbCur"></div>' +
+    '<div class="card"><div class="row spread"><h2>品項</h2><button type="button" class="small" id="wbSendAll"></button></div>' +
+    '<div class="row"><select id="wbItemFilter">' + ['缺照片', '待補照片', '已配好', '全部'].map((f) => '<option>' + f + '</option>').join('') + '</select>' +
+    '<input id="wbQ" class="grow1" type="search" placeholder="搜尋名稱、編號"></div><ul class="list wb-items" id="wbItems"></ul></div>' +
+    '<a class="btn" href="#/inventory/' + encodeURIComponent(id) + '">回批次</a></section></div>';
+
+  // ---- 照片匣 ----
+  const sortedTray = () => tray.slice().sort((x, y) => photoTimeMs(x) - photoTimeMs(y) || String(x.name).localeCompare(String(y.name)));
+  const nearCur = () => {
+    if (!ui.cur) return new Set();
+    const anchors = tray.filter((p) => p.qr === ui.cur || (work.assign[ui.cur] || []).indexOf(p.id) !== -1).map(photoTimeMs).filter(Boolean);
+    const out = new Set();
+    if (!anchors.length) return out;
+    tray.forEach((p) => { const t = photoTimeMs(p); if (t && anchors.some((a) => Math.abs(a - t) <= WB_NEAR_MS)) out.add(p.id); });
+    return out;
+  };
+  const filteredTray = () => {
+    const used = usedBy();
+    const near = ui.trayFilter === '候選' ? nearCur() : null;
+    return sortedTray().filter((p) => {
+      const isUsed = !!used[p.id] || !!p.submitId;
+      if (ui.trayFilter === '未使用') return !isUsed;
+      if (ui.trayFilter === '已使用') return isUsed;
+      if (ui.trayFilter === '有 QR') return !!p.qr;
+      if (ui.trayFilter === '候選') return near.has(p.id) && !isUsed;
+      return true;
+    });
+  };
+  const renderTray = () => {
+    if (!alive()) return;
+    const used = usedBy();
+    const list = filteredTray();
+    const unusedN = tray.filter((p) => !used[p.id] && !p.submitId).length;
+    $('#wbTrayCount').textContent = '（未使用 ' + unusedN + '／共 ' + tray.length + '）';
+    $('#wbGrid').innerHTML = list.map((p) => {
+      const u = used[p.id];
+      return '<button type="button" class="wb-thumb' + (u ? ' used' : '') + (p.submitId ? ' sent' : '') + '" draggable="true" data-pid="' + esc(p.id) + '" title="' + esc(p.name + ' ' + (p.takenAt || '')) + '">' +
+        '<img src="' + thumbUrl(p) + '" alt="">' + (p.qr ? '<span class="wb-qr">QR ' + esc(code(p.qr) || p.qr) + '</span>' : '') +
+        (u ? '<span class="wb-used">' + esc(code(u.key)) + '・' + (u.slot + 1) + '</span>' : p.submitId ? '<span class="wb-used">已送出</span>' : '') + '</button>';
+    }).join('') || '<p class="muted">' + (tray.length ? '這個篩選沒有照片。' : '還沒有照片。按「加入照片」或把檔案拖進來。') + '</p>';
+    $('#wbGrid').querySelectorAll('[data-pid]').forEach((el) => {
+      el.onclick = () => {
+        if (ui.cur && ui.target !== null) {
+          assign(ui.cur, ui.target, el.dataset.pid, false);
+          const a = work.assign[ui.cur];
+          const nextEmpty = a.indexOf('');
+          ui.target = nextEmpty === -1 ? null : nextEmpty;
+          renderAll();
+          return;
+        }
+        openViewer(filteredTray().map((p) => p.id), el.dataset.pid);
+      };
+      el.ondragstart = (ev) => { ev.dataTransfer.setData('text/x-photo', el.dataset.pid); ev.dataTransfer.effectAllowed = 'move'; };
+    });
+  };
+
+  // ---- 目前品項 ----
+  const defaultResult = (k) => (itemState(k) === '待補照片' && latest[k]['結果']) || INVENTORY_RESULTS[type][0];
+  const fieldsOf = (k) => {
+    if (!ui.fields[k]) ui.fields[k] = { result: defaultResult(k), location: currentLocation(byKey[k] || {}), quantity: byKey[k] ? byKey[k]['帳面數量'] || '' : '', shortReason: '', note: (latest[k] && latest[k]['備註']) || '' };
+    return ui.fields[k];
+  };
+  const renderCur = () => {
+    if (!alive()) return;
+    const box = $('#wbCur');
+    const k = ui.cur;
+    if (!k) { box.innerHTML = '<p class="muted">從下面的清單選一個品項。</p>'; return; }
+    const r = byKey[k];
+    const slots = slotsOf(k);
+    const a = work.assign[k] || [];
+    const sg = work.suggest[k] || [];
+    const f = fieldsOf(k);
+    const byId = {};
+    tray.forEach((p) => { byId[p.id] = p; });
+    box.innerHTML = '<div class="row spread"><strong>' + esc(assetName(type, r)) + '</strong>' + (inventoryChips(latest[k]) || '<span class="chip warn">未盤</span>') + localInvChip(id, type, k) + '</div>' +
+      '<div class="meta">' + esc(code(k)) + '｜' + esc(currentLocation(r) || '位置未填') + (r['保管人姓名'] ? '｜' + esc(r['保管人姓名']) : '') + '</div>' +
+      '<div class="slots">' + slots.map((name, i) => {
+        const p = a[i] ? byId[a[i]] : null;
+        return '<div class="slot"><div class="slot-img wb-slot' + (ui.target === i ? ' target' : '') + (p && sg[i] ? ' suggested' : '') + '" data-slot="' + i + '">' +
+          (p ? '<img src="' + thumbUrl(p) + '" alt="">' : '<span class="muted">' + (i + 1) + ' ' + esc(name) + '</span>') + '</div>' +
+          '<div class="row">' + (p ? (sg[i] ? '<button type="button" class="small primary" data-accept="' + i + '">採用</button>' : '') +
+            '<button type="button" class="small" data-unset="' + i + '">移除</button>' : '<span class="meta">' + (ui.target === i ? '點左邊照片放進來' : '點格子後選照片') + '</span>') + '</div></div>';
+      }).join('') + '</div>' +
+      (type === 'CUSTODY' ? '<label>實際數量（帳面 ' + esc(r['帳面數量']) + '）<input id="wbQty" type="number" min="0" value="' + esc(f.quantity) + '"></label>' : '') +
+      '<label>結果<select id="wbResult">' + INVENTORY_RESULTS[type].map((x) => '<option' + (x === f.result ? ' selected' : '') + '>' + x + '</option>').join('') + '</select></label>' +
+      '<label>目前位置<input id="wbLoc" value="' + esc(f.location) + '"></label>' +
+      (assignedCount(k) && assignedCount(k) < slots.length ? '<label>照片不足的原因（送 Super 核可）<input id="wbShort" value="' + esc(f.shortReason) + '" placeholder="例：在機櫃內拍不到廠牌型號"></label>' : '') +
+      '<div class="row" style="margin-top:10px;justify-content:flex-end"><button type="button" id="wbNext">下一件 →</button>' +
+      '<button type="button" class="primary" id="wbSend"' + (assignedCount(k) && !localInvState(id, type, k) ? '' : ' disabled') + '>送出這件（Enter）</button></div>';
+    const bind = (sel, field) => { if ($(sel)) $(sel).oninput = () => { f[field] = $(sel).value; }; };
+    bind('#wbQty', 'quantity'); bind('#wbResult', 'result'); bind('#wbLoc', 'location'); bind('#wbShort', 'shortReason');
+    if ($('#wbResult')) $('#wbResult').onchange = () => { f.result = $('#wbResult').value; };
+    box.querySelectorAll('[data-slot]').forEach((el) => {
+      const i = Number(el.dataset.slot);
+      el.onclick = () => {
+        if (a[i]) { openViewer(filteredTray().map((p) => p.id).concat(a[i]), a[i]); return; }
+        ui.target = ui.target === i ? null : i;
+        renderCur();
+      };
+      el.ondragover = (ev) => { ev.preventDefault(); el.classList.add('over'); };
+      el.ondragleave = () => el.classList.remove('over');
+      el.ondrop = (ev) => {
+        ev.preventDefault();
+        el.classList.remove('over');
+        const pid = ev.dataTransfer.getData('text/x-photo');
+        if (pid) { assign(k, i, pid, false); renderAll(); }
+      };
+    });
+    box.querySelectorAll('[data-accept]').forEach((el) => { el.onclick = () => { work.suggest[k][Number(el.dataset.accept)] = false; saveWork(); renderAll(); }; });
+    box.querySelectorAll('[data-unset]').forEach((el) => { el.onclick = () => { unassign(k, Number(el.dataset.unset)); renderAll(); }; });
+    $('#wbNext').onclick = () => selectNext();
+    $('#wbSend').onclick = () => sendItem(k).then((okSent) => { if (okSent) selectNext(); });
+  };
+
+  // ---- 品項清單 ----
+  const filteredItems = () => {
+    const q = ui.q.trim().toLowerCase();
+    return keys.filter((k) => {
+      const r = byKey[k];
+      if (!r) return false;
+      if (q && (assetName(type, r) + ' ' + code(k) + ' ' + k).toLowerCase().indexOf(q) === -1) return false;
+      if (ui.itemFilter === '缺照片') return needs(k);
+      if (ui.itemFilter === '待補照片') return itemState(k) === '待補照片' && !localInvState(id, type, k);
+      if (ui.itemFilter === '已配好') return assignedCount(k) >= slotsOf(k).length && !localInvState(id, type, k);
+      return true;
+    }).sort((x, y) => (itemState(y) === '待補照片') - (itemState(x) === '待補照片') || String(code(x)).localeCompare(String(code(y)), 'zh-Hant', { numeric: true }));
+  };
+  const readyKeys = () => keys.filter((k) => byKey[k] && assignedCount(k) >= slotsOf(k).length && !localInvState(id, type, k) && !(work.suggest[k] || []).some(Boolean));
+  const renderItems = () => {
+    if (!alive()) return;
+    const list = filteredItems();
+    const ready = readyKeys();
+    $('#wbSendAll').textContent = '送出全部配好的（' + ready.length + '）';
+    $('#wbSendAll').disabled = !ready.length;
+    $('#wbItems').innerHTML = list.slice(0, 300).map((k) => {
+      const n = slotsOf(k).length;
+      const c = assignedCount(k);
+      const dots = new Array(n).fill(0).map((_, i) => (work.assign[k] || [])[i] ? ((work.suggest[k] || [])[i] ? '◌' : '●') : '○').join('');
+      return '<li class="' + (k === ui.cur ? 'on' : '') + '" data-key="' + esc(k) + '" data-drop="1"><strong>' + esc(assetName(type, byKey[k])) + '</strong> <span class="wb-dots" title="已配 ' + c + '／' + n + '">' + dots + '</span>' +
+        '<div class="meta">' + esc(code(k)) + '｜' + esc(currentLocation(byKey[k]) || '') + '</div><div class="row chips">' +
+        (localInvChip(id, type, k) || inventoryChips(latest[k]) || '<span class="chip warn">未盤</span>') + '</div></li>';
+    }).join('') + (list.length > 300 ? '<li class="muted">只顯示前 300 件，請用搜尋縮小範圍。</li>' : '') || '<li class="muted">沒有符合的品項。</li>';
+    $('#wbItems').querySelectorAll('[data-key]').forEach((el) => {
+      el.onclick = () => select(el.dataset.key);
+      // 照片直接拖到品項上：放進第一個空格
+      el.ondragover = (ev) => { ev.preventDefault(); el.classList.add('over'); };
+      el.ondragleave = () => el.classList.remove('over');
+      el.ondrop = (ev) => {
+        ev.preventDefault();
+        el.classList.remove('over');
+        const pid = ev.dataTransfer.getData('text/x-photo');
+        const k = el.dataset.key;
+        if (!pid) return;
+        const a = work.assign[k] || new Array(slotsOf(k).length).fill('');
+        const i = a.indexOf('');
+        if (i === -1) { toast('這件三格都有照片了，請先移除一張', true); return; }
+        assign(k, i, pid, false);
+        select(k);
+      };
+    });
+  };
+  const renderAll = () => { renderTray(); renderCur(); renderItems(); };
+  const select = (k) => {
+    ui.cur = k;
+    const a = work.assign[k] || [];
+    const empty = slotsOf(k).findIndex((_, i) => !a[i]);
+    ui.target = empty === -1 ? null : empty;
+    renderAll();
+  };
+  const selectNext = () => {
+    const list = filteredItems().filter((k) => k !== ui.cur && needs(k));
+    if (list.length) select(list[0]); else { ui.cur = null; renderAll(); toast('這個篩選的品項都處理完了'); }
+  };
+
+  // ---- 送出 ----
+  const sendItem = async (k, quiet) => {
+    const r = byKey[k];
+    const slots = slotsOf(k);
+    const a = work.assign[k] || [];
+    const f = fieldsOf(k);
+    if ((work.suggest[k] || []).some(Boolean)) { if (!quiet) toast('有虛線的建議照片還沒「採用」，請確認後再送出', true); return false; }
+    const byId = {};
+    tray.forEach((p) => { byId[p.id] = p; });
+    const photos = [];
+    a.forEach((pid, i) => { const p = byId[pid]; if (p) photos.push({ slot: i, blob: p.blob, takenAt: p.takenAt, originalName: p.name }); });
+    const err = validateInventoryInput(type, r, { result: f.result, photoCount: photos.length, quantity: f.quantity, shortReason: f.shortReason });
+    if (err) { if (!quiet) toast(assetName(type, r) + '：' + err, true); return false; }
+    const item = {
+      submitId: newSubmitId(), owner, createdAt: new Date().toISOString(), at: localTimeText(new Date()),
+      label: assetName(type, r) + '（' + code(k) + '）', batchName: b['名稱'], status: '待上傳', tries: 0,
+      payload: { type, key: k, batchId: id, result: f.result, quantity: f.quantity, location: f.location, note: f.note, shortReason: photos.length < slots.length ? f.shortReason : '' },
+      photos,
+    };
+    const usedIds = a.filter(Boolean);
+    const trayRecs = tray.filter((p) => usedIds.indexOf(p.id) !== -1).map((p) => Object.assign(p, { submitId: item.submitId }));
+    delete work.assign[k];
+    delete work.suggest[k];
+    try {
+      // 同一個交易：放進上傳佇列、照片標成已送出、清掉這件的配對；交易完成才算存好
+      await invTx(['queue', 'tray', 'work'], 'readwrite', (st) => { st.queue.put(item); trayRecs.forEach((p) => st.tray.put(p)); st.work.put(work); });
+    } catch (e) {
+      work.assign[k] = a;
+      trayRecs.forEach((p) => { p.submitId = ''; });
+      toast('本機存檔失敗，沒有送出：' + e.message, true);
+      return false;
+    }
+    invQueue.items.push(item);
+    delete ui.fields[k];
+    queueChanged();
+    queueKick();
+    if (!quiet) toast('已排入上傳：' + item.label);
+    return true;
+  };
+  $('#wbSendAll').onclick = async () => {
+    const ready = readyKeys();
+    if (!confirm('送出 ' + ready.length + ' 件配好三張照片的品項？結果用各件右側設定（預設「' + INVENTORY_RESULTS[type][0] + '」，已勾選的照原本勾的）。')) return;
+    let n = 0;
+    for (const k of ready) { if (await sendItem(k, true)) n++; }
+    toast('已排入上傳 ' + n + ' 件' + (n < ready.length ? '，' + (ready.length - n) + ' 件沒送（請逐件檢查）' : ''));
+    if (ui.cur && !needs(ui.cur)) ui.cur = null;
+    renderAll();
+  };
+
+  // ---- 匯入照片 ----
+  const importFiles = async (files) => {
+    const list = [...files].filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp)$/i.test(f.name));
+    if (!list.length) return;
+    const seen = new Set(tray.map((p) => p.name + '|' + p.size + '|' + p.lastModified));
+    let done = 0, skipped = 0, failed = 0;
+    for (const file of list) {
+      if (!alive()) return;
+      $('#wbMsg').textContent = '匯入中 ' + (done + skipped + failed + 1) + '／' + list.length + '…（可以先開始配對）';
+      if (seen.has(file.name + '|' + file.size + '|' + file.lastModified)) { skipped++; continue; }
+      try {
+        const takenAt = normalizeExifDate(await readExifDate(file));
+        const blob = await compressImage(file, 1280, 0.75);
+        const thumb = await compressImage(blob, 240, 0.7);
+        const rec = { id: 'T' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), owner, batchId: id, blob, thumb, name: file.name, size: file.size,
+          lastModified: file.lastModified, takenAt, addedAt: Date.now(), qr: '', qrChecked: false, submitId: '' };
+        await invPut('tray', rec);
+        tray.push(rec);
+        seen.add(file.name + '|' + file.size + '|' + file.lastModified);
+        done++;
+        if (done % 10 === 0) renderTray();
+      } catch (e) {
+        failed++;
+      }
+    }
+    $('#wbMsg').textContent = '匯入 ' + done + ' 張' + (skipped ? '，跳過重複 ' + skipped + ' 張' : '') + (failed ? '，' + failed + ' 張讀不到（iPhone 請設定「最相容」或先轉 JPEG）' : '') + (done ? '。正在背景找 QR 貼紙…' : '。');
+    renderTray();
+    qrLoop();
+  };
+  $('#wbAdd').onclick = () => $('#wbFiles').click();
+  $('#wbFiles').onchange = () => { const f = $('#wbFiles').files; importFiles(f).then(() => { $('#wbFiles').value = ''; }); };
+  const trayBox = $('#wbTray');
+  trayBox.ondragover = (ev) => { if (ev.dataTransfer.types.indexOf('Files') !== -1) { ev.preventDefault(); trayBox.classList.add('over'); } };
+  trayBox.ondragleave = () => trayBox.classList.remove('over');
+  trayBox.ondrop = (ev) => {
+    trayBox.classList.remove('over');
+    if (!ev.dataTransfer.files.length) return;
+    ev.preventDefault();
+    importFiles(ev.dataTransfer.files);
+  };
+  $('#wbTrayFilter').onchange = () => { ui.trayFilter = $('#wbTrayFilter').value; storeSet('wb.trayFilter', ui.trayFilter); renderTray(); };
+  $('#wbItemFilter').onchange = () => { ui.itemFilter = $('#wbItemFilter').value; renderItems(); };
+  $('#wbQ').oninput = () => { ui.q = $('#wbQ').value; renderItems(); };
+  const removePhotos = async (ids) => {
+    await invTx(['tray'], 'readwrite', (st) => { ids.forEach((x) => st.tray.delete(x)); });
+    ids.forEach((x) => { if (urls.has(x)) { URL.revokeObjectURL(urls.get(x)); urls.delete(x); } });
+    tray = tray.filter((p) => ids.indexOf(p.id) === -1);
+    Object.keys(work.assign).forEach((k) => work.assign[k].forEach((pid, i) => { if (ids.indexOf(pid) !== -1) unassign(k, i); }));
+  };
+  $('#wbClear').onclick = async () => {
+    const used = usedBy();
+    const ids = tray.filter((p) => !used[p.id] && !p.submitId).map((p) => p.id);
+    if (!ids.length || !confirm('從照片匣移除 ' + ids.length + ' 張沒有用到的照片？（只刪這台電腦裡的副本，原始檔不受影響）')) return;
+    await removePhotos(ids);
+    renderAll();
+  };
+
+  // ---- 背景找 QR ----
+  let qrRunning = false;
+  let itemRows = null;
+  const qrLoop = async () => {
+    if (qrRunning) return;
+    qrRunning = true;
+    let detect = null;
+    try {
+      if (window.BarcodeDetector && (await BarcodeDetector.getSupportedFormats()).indexOf('qr_code') !== -1) {
+        const d = new BarcodeDetector({ formats: ['qr_code'] });
+        detect = async (blob) => { const bmp = await createImageBitmap(blob); const r = await d.detect(bmp); return r.map((x) => x.rawValue); };
+      }
+    } catch (e) { detect = null; }
+    if (!detect) {
+      try { if (!window.jsQR) await loadScript(JSQR_URL); } catch (e) { qrRunning = false; return; }
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      detect = async (blob) => {
+        const bmp = await createImageBitmap(blob);
+        canvas.width = bmp.width; canvas.height = bmp.height;
+        ctx.drawImage(bmp, 0, 0);
+        const r = jsQR(ctx.getImageData(0, 0, bmp.width, bmp.height).data, bmp.width, bmp.height);
+        return r ? [r.data] : [];
+      };
+    }
+    let found = 0;
+    for (const p of tray.filter((x) => !x.qrChecked)) {
+      if (!alive()) break;
+      let key = '';
+      try {
+        for (const text of await detect(p.blob)) {
+          const q = parseQrText(text);
+          if (!q) continue;
+          let row = null;
+          if (q.type === type) row = findRowByScan(type, rows, q.key);
+          else if (q.type === 'ITEM' && type === 'FIXED') {
+            if (!itemRows) itemRows = (await loadAssets('ITEM')).rows;
+            const it = findRowByScan('ITEM', itemRows, q.key);
+            if (it && it['資產編號']) row = findRowByScan('FIXED', rows, it['資產編號']);
+          }
+          if (row) { key = assetKey(type, row); break; }
+        }
+      } catch (e) { /* 這張讀不到就略過 */ }
+      p.qr = key;
+      p.qrChecked = true;
+      invPut('tray', p).catch(() => {});
+      if (key) {
+        found++;
+        // 放進那件的「編號貼紙」格當建議（那格空著、照片沒被用才放）
+        const slots = slotsOf(key);
+        const si = Math.max(0, slots.indexOf('編號貼紙'));
+        if (!(work.assign[key] || [])[si] && !usedBy()[p.id] && !p.submitId && needs(key)) assign(key, si, p.id, true);
+        renderAll();
+      }
+    }
+    qrRunning = false;
+    if (alive() && found) $('#wbMsg').textContent = '找到 ' + found + ' 張照片裡的 QR 貼紙，已放進各件的「編號貼紙」格（虛線＝建議，請確認後按「採用」）。篩「候選」可看同一時間拍的照片。';
+  };
+
+  // ---- 大圖 ----
+  const openViewer = (ids, startId) => {
+    let list = ids.filter((x, i) => ids.indexOf(x) === i);
+    let idx = Math.max(0, list.indexOf(startId));
+    let zoom = 1, tx = 0, ty = 0;
+    let bigUrl = null;
+    const ov = document.createElement('div');
+    ov.className = 'viewer';
+    ov.innerHTML = '<div class="vbar"><span class="vinfo"></span><span class="row vslots"></span><span class="row"><button type="button" class="small" data-act="del">移出照片匣</button>' +
+      '<button type="button" class="small" data-act="close">關閉（Esc）</button></span></div><div class="vstage"><img alt=""></div>' +
+      '<div class="vnav"><button type="button" data-act="prev">←</button><span class="vpos"></span><button type="button" data-act="next">→</button>' +
+      '<span class="meta">滾輪或雙指放大、拖曳移動、0 還原；1／2／3 放進目前品項；Enter 送出這件</span></div>';
+    document.body.appendChild(ov);
+    const img = ov.querySelector('img');
+    const stage = ov.querySelector('.vstage');
+    const apply = () => { img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + zoom + ')'; };
+    const byId = () => { const m = {}; tray.forEach((p) => { m[p.id] = p; }); return m; };
+    const show = () => {
+      const m = byId();
+      list = list.filter((x) => m[x]);
+      if (!list.length) { close(); return; }
+      idx = Math.min(idx, list.length - 1);
+      const p = m[list[idx]];
+      if (bigUrl) URL.revokeObjectURL(bigUrl);
+      bigUrl = URL.createObjectURL(p.blob);
+      img.src = bigUrl;
+      zoom = 1; tx = 0; ty = 0; apply();
+      const u = usedBy()[p.id];
+      ov.querySelector('.vinfo').innerHTML = '<strong>' + esc(p.name) + '</strong> <span class="meta">' + esc(p.takenAt || '無拍攝時間') + (p.qr ? '｜QR ' + esc(code(p.qr)) : '') +
+        (u ? '｜已放在 ' + esc(code(u.key)) + ' 第 ' + (u.slot + 1) + ' 格' : p.submitId ? '｜已送出' : '') + '</span>';
+      ov.querySelector('.vpos').textContent = (idx + 1) + '／' + list.length;
+      const k = ui.cur;
+      ov.querySelector('.vslots').innerHTML = k ? '<span class="meta">放進 ' + esc(code(k)) + '：</span>' + slotsOf(k).map((name, i) =>
+        '<button type="button" class="small' + ((work.assign[k] || [])[i] === p.id ? ' primary' : '') + '" data-slot="' + i + '">' + (i + 1) + ' ' + esc(name) + '</button>').join('')
+        : '<span class="meta">先在右邊選品項，才能放進格子</span>';
+      ov.querySelectorAll('[data-slot]').forEach((x) => { x.onclick = () => put(Number(x.dataset.slot)); });
+    };
+    const go = (d) => { idx = (idx + d + list.length) % list.length; show(); };
+    const put = (i) => {
+      const k = ui.cur;
+      if (!k) { toast('先在右邊選品項', true); return; }
+      if (i >= slotsOf(k).length) return;
+      if (byId()[list[idx]].submitId) { toast('這張已經送出了', true); return; }
+      assign(k, i, list[idx], false);
+      renderAll();
+      // 跳到下一張還沒用的
+      const used = usedBy();
+      const m = byId();
+      for (let s = 1; s <= list.length; s++) {
+        const j = (idx + s) % list.length;
+        if (!used[list[j]] && m[list[j]] && !m[list[j]].submitId) { idx = j; break; }
+      }
+      show();
+    };
+    const close = () => {
+      document.removeEventListener('keydown', onKey, true);
+      if (bigUrl) URL.revokeObjectURL(bigUrl);
+      ov.remove();
+    };
+    const onKey = (ev) => {
+      if (!alive()) { close(); return; }
+      if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return;
+      const k = ev.key;
+      if (k === 'Escape') close();
+      else if (k === 'ArrowRight') go(1);
+      else if (k === 'ArrowLeft') go(-1);
+      else if (/^[1-9]$/.test(k)) put(Number(k) - 1);
+      else if (k === '0') { zoom = 1; tx = 0; ty = 0; apply(); }
+      else if (k === '+' || k === '=') { zoom = Math.min(8, zoom * 1.25); apply(); }
+      else if (k === '-') { zoom = Math.max(1, zoom / 1.25); if (zoom === 1) { tx = 0; ty = 0; } apply(); }
+      else if (k === 'Enter' && ui.cur) { sendItem(ui.cur).then((okSent) => { if (okSent) { selectNext(); show(); } }); }
+      else if (k === 'Delete' || k === 'Backspace') ov.querySelector('[data-act="del"]').click();
+      else return;
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+    document.addEventListener('keydown', onKey, true);
+    ov.querySelector('[data-act="close"]').onclick = close;
+    ov.querySelector('[data-act="prev"]').onclick = () => go(-1);
+    ov.querySelector('[data-act="next"]').onclick = () => go(1);
+    ov.querySelector('[data-act="del"]').onclick = async () => {
+      const p = byId()[list[idx]];
+      if (p.submitId) { toast('這張已經送出，上傳完會自動移除', true); return; }
+      await removePhotos([p.id]);
+      renderAll();
+      show();
+    };
+    // 縮放：滾輪以游標為中心；拖曳移動；雙指縮放；沒放大時左右滑動換張
+    stage.onwheel = (ev) => {
+      ev.preventDefault();
+      const rect = img.getBoundingClientRect();
+      const cx = ev.clientX - rect.left - rect.width / 2, cy = ev.clientY - rect.top - rect.height / 2;
+      const nz = Math.min(8, Math.max(1, zoom * (ev.deltaY < 0 ? 1.2 : 1 / 1.2)));
+      const k = nz / zoom;
+      tx -= cx * (k - 1); ty -= cy * (k - 1);
+      zoom = nz;
+      if (zoom === 1) { tx = 0; ty = 0; }
+      apply();
+    };
+    const pts = new Map();
+    let start = null;
+    stage.onpointerdown = (ev) => {
+      stage.setPointerCapture(ev.pointerId);
+      pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      start = { x: ev.clientX, y: ev.clientY, tx, ty, zoom, dist: pts.size === 2 ? pinchDist() : 0 };
+    };
+    const pinchDist = () => { const [a, c] = [...pts.values()]; return Math.hypot(a.x - c.x, a.y - c.y) || 1; };
+    stage.onpointermove = (ev) => {
+      if (!pts.has(ev.pointerId) || !start) return;
+      pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (pts.size === 2) {
+        if (!start.dist) start.dist = pinchDist();
+        zoom = Math.min(8, Math.max(1, start.zoom * pinchDist() / start.dist));
+        apply();
+      } else if (zoom > 1) {
+        tx = start.tx + ev.clientX - start.x; ty = start.ty + ev.clientY - start.y;
+        apply();
+      }
+    };
+    stage.onpointerup = stage.onpointercancel = (ev) => {
+      const s = start;
+      pts.delete(ev.pointerId);
+      if (!pts.size && s && s.zoom === 1 && zoom === 1) {
+        const dx = ev.clientX - s.x;
+        if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
+      }
+      if (!pts.size) start = null;
+    };
+    stage.ondblclick = () => { zoom = zoom > 1 ? 1 : 2.5; if (zoom === 1) { tx = 0; ty = 0; } apply(); };
+    show();
+  };
+
+  // 上傳完成：照片匣移除用到的照片；佇列狀態變了就更新清單
+  window.wbOnUploaded = (ids) => {
+    if (!alive()) return;
+    ids.forEach((x) => { if (urls.has(x)) { URL.revokeObjectURL(urls.get(x)); urls.delete(x); } });
+    tray = tray.filter((p) => ids.indexOf(p.id) === -1);
+    renderTray();
+  };
+  invQueue.onChange.push(() => { if (!alive()) return false; renderItems(); renderCur(); return true; });
+  const first = filteredItems()[0];
+  if (first) select(first); else renderAll();
+  qrLoop();
 }
 
 // ----- 異常案件 -----
