@@ -138,6 +138,7 @@ function filterAssets(type, rows, f, myEmail, counts, inventory) {
     if (filters['狀態'] && assetStatus(r) !== filters['狀態']) return false;
     if (filters['開放借用'] === '可借' && !isLendable(r)) return false;
     if (filters['開放借用'] && filters['開放借用'] !== '可借' && (r['開放借用'] || '否') !== filters['開放借用']) return false;
+    if (Array.isArray(filters['資產鍵']) && filters['資產鍵'].indexOf(assetKey(type, r)) === -1) return false; // 補盤批次
     if (filters['部門代號'] && r['部門代號'] !== filters['部門代號']) return false;
     if (filters['保管人代號'] && r['保管人代號'] !== filters['保管人代號']) return false;
     if (filters['位置'] && currentLocation(r) !== filters['位置']) return false;

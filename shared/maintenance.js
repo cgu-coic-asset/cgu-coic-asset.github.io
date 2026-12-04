@@ -80,7 +80,7 @@ function cleanupCandidates(ctx) {
   // 每件最近一次有效盤點用到的照片
   const latest = {};
   (ctx.results || []).forEach(function (r) {
-    if ((r['狀態'] || '有效') === '退回') return;
+    if (['退回', '作廢'].indexOf(r['狀態'] || '有效') !== -1) return;
     const k = r['類型'] + ':' + r['資產鍵'];
     const cur = latest[k];
     if (!cur || String(r['盤點時間']) > String(cur['盤點時間'])) latest[k] = r;

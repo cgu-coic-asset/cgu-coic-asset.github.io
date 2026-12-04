@@ -6,7 +6,7 @@
 
 if (typeof module !== 'undefined' && typeof INVENTORY_PHOTO_SLOTS === 'undefined') {
   var INVENTORY_PHOTO_SLOTS = require('./inventory.js').INVENTORY_PHOTO_SLOTS;
-  var RESULT_REJECTED = require('./inventory.js').RESULT_REJECTED;
+  var RESULT_VALID = require('./inventory.js').RESULT_VALID;
 }
 
 var SC_SOURCE_CURRENT = '本次盤點';
@@ -31,7 +31,7 @@ function photoDateText(photo) {
 }
 
 function isValidResult_(r) {
-  return !!r && (r['狀態'] || '有效') !== RESULT_REJECTED;
+  return !!r && (r['狀態'] || RESULT_VALID) === RESULT_VALID; // 退回、待核可、作廢都不算
 }
 
 /** 依盤點時間新到舊（同時間依結果編號）。 */

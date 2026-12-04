@@ -39,39 +39,68 @@ function assetPhotoFolder_(type, key, create) {
  * p：{ type, key, purpose, base64, takenAt, originalName, relatedId }。
  */
 function savePhoto_(p, actor) {
-  importTarget_(p.type);
-  if (PHOTO_PURPOSES.indexOf(p.purpose) === -1) throw new AppError('BAD_REQUEST', '照片用途不正確');
-  findAssetForPhoto_(p.type, p.key);
+  return savePhotos_(p, [p], actor, false)[0];
+}
 
-  const bytes = Utilities.base64Decode(String(p.base64 || ''));
-  if (!bytes.length) throw new AppError('BAD_REQUEST', '沒有收到照片');
-  if (bytes.length > PHOTO_MAX_BYTES) throw new AppError('BAD_REQUEST', '照片超過 2 MB，請重新選擇（可能沒有壓縮成功）');
-  if ((bytes[0] & 0xff) !== 0xff || (bytes[1] & 0xff) !== 0xd8) throw new AppError('BAD_REQUEST', '只接受 JPEG 照片');
+/**
+ * 同一件資產一次存多張（盤點一次送出三張）：照片表、資料夾只讀一次，紀錄一次寫入，LOG 一次寫。
+ * common：{ type, key, purpose, relatedId }；items：[{ base64, takenAt, originalName }]。
+ * reuseDup：同一張（指紋相同）已經存過時沿用那筆紀錄，不算錯誤（重送同一筆盤點時用）。
+ * 照片沒存好就不會有紀錄：先建檔，全部建好才寫紀錄；中途被中斷只會留下沒有紀錄的檔案，重送時再存一次。
+ */
+function savePhotos_(common, items, actor, reuseDup) {
+  importTarget_(common.type);
+  if (PHOTO_PURPOSES.indexOf(common.purpose) === -1) throw new AppError('BAD_REQUEST', '照片用途不正確');
+  findAssetForPhoto_(common.type, common.key);
 
-  const fingerprint = md5Hex_(bytes);
+  const decoded = items.map(function (p) {
+    const bytes = Utilities.base64Decode(String(p.base64 || ''));
+    if (!bytes.length) throw new AppError('BAD_REQUEST', '沒有收到照片');
+    if (bytes.length > PHOTO_MAX_BYTES) throw new AppError('BAD_REQUEST', '照片超過 2 MB，請重新選擇（可能沒有壓縮成功）');
+    if ((bytes[0] & 0xff) !== 0xff || (bytes[1] & 0xff) !== 0xd8) throw new AppError('BAD_REQUEST', '只接受 JPEG 照片');
+    return { p: p, bytes: bytes, fingerprint: md5Hex_(bytes) };
+  });
+
   const sh = photoSheet_();
-  const mine = readRows_(sh).filter(function (r) { return r['類型'] === p.type && r['資產鍵'] === p.key; });
-  const dup = mine.find(function (r) { return r['指紋'] === fingerprint && r['狀態'] === PHOTO_ACTIVE; });
-  if (dup) throw new AppError('DUPLICATE', '這張照片已經上傳過（' + dup['檔名'] + '）');
-
+  const mine = readRows_(sh).filter(function (r) { return r['類型'] === common.type && r['資產鍵'] === common.key; });
+  const names = mine.map(function (r) { return r['檔名']; });
   const now = new Date();
   const date = Utilities.formatDate(now, TZ, 'yyyyMMdd');
-  const name = photoFileName(p.purpose, date, nextPhotoSeq(mine.map(function (r) { return r['檔名']; }), p.purpose, date));
-  const file = assetPhotoFolder_(p.type, p.key, true).createFile(Utilities.newBlob(bytes, 'image/jpeg', name));
-
-  const record = stampNew({
-    '照片編號': 'P' + Utilities.formatDate(now, TZ, 'yyyyMMddHHmmss') + '-' + fingerprint.slice(0, 4),
-    '類型': p.type, '資產鍵': p.key, '用途': p.purpose, '關聯編號': p.relatedId || '',
-    '雲端路徑': ['照片'].concat(photoFolderPath(p.type, p.key)).join('/'), '檔名': name,
-    '拍攝時間': normalizeExifDate(p.takenAt), '原始檔名': String(p.originalName || '').slice(0, 200),
-    '檔案大小': bytes.length, '指紋': fingerprint, '上傳者': actor.email, '上傳時間': now_(),
-    '保留到': '', '狀態': PHOTO_ACTIVE, '檔案ID': file.getId(),
-  }, actor.email, now_());
-  appendRow_(sh, record);
-  writeLog_(actor, '上傳照片', importTarget_(p.type).label, p.key, '', {
-    照片編號: record['照片編號'], 用途: p.purpose, 檔名: name, 拍攝時間: record['拍攝時間'],
+  const nowText = now_();
+  let folder = null;
+  const out = [];
+  const fresh = [];
+  decoded.forEach(function (d) {
+    const dup = mine.concat(fresh).find(function (r) { return r['指紋'] === d.fingerprint && r['狀態'] === PHOTO_ACTIVE; });
+    if (dup) {
+      if (reuseDup && dup['用途'] === common.purpose) { out.push(publicRow_(dup)); return; }
+      throw new AppError('DUPLICATE', '這張照片已經上傳過（' + dup['檔名'] + '）');
+    }
+    const name = photoFileName(common.purpose, date, nextPhotoSeq(names, common.purpose, date));
+    names.push(name);
+    folder = folder || assetPhotoFolder_(common.type, common.key, true);
+    const file = folder.createFile(Utilities.newBlob(d.bytes, 'image/jpeg', name));
+    const record = stampNew({
+      '照片編號': 'P' + Utilities.formatDate(now, TZ, 'yyyyMMddHHmmss') + '-' + d.fingerprint.slice(0, 4),
+      '類型': common.type, '資產鍵': common.key, '用途': common.purpose, '關聯編號': common.relatedId || '',
+      '雲端路徑': ['照片'].concat(photoFolderPath(common.type, common.key)).join('/'), '檔名': name,
+      '拍攝時間': normalizeExifDate(d.p.takenAt), '原始檔名': String(d.p.originalName || '').slice(0, 200),
+      '檔案大小': d.bytes.length, '指紋': d.fingerprint, '上傳者': actor.email, '上傳時間': nowText,
+      '保留到': '', '狀態': PHOTO_ACTIVE, '檔案ID': file.getId(),
+    }, actor.email, nowText);
+    fresh.push(record);
+    out.push(publicRow_(record));
   });
-  return publicRow_(record);
+  if (fresh.length) {
+    appendRows_(sh, fresh);
+    writeLogs_(actor, fresh.map(function (r) {
+      return {
+        action: '上傳照片', objectType: importTarget_(common.type).label, key: common.key, before: '',
+        after: { 照片編號: r['照片編號'], 用途: common.purpose, 檔名: r['檔名'], 拍攝時間: r['拍攝時間'] },
+      };
+    }));
+  }
+  return out;
 }
 
 /** 建檔照片上傳（盤點、借還照片由各自的流程上傳）。 */

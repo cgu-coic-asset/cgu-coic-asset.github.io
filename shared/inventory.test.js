@@ -65,8 +65,40 @@ test('保管品建議結果與輸入檢查', () => {
   assert.strictEqual(inv.suggestCustodyResult('8', '10'), '數量不符');
   assert.strictEqual(inv.suggestCustodyResult('0', '10'), '找不到');
   assert.strictEqual(inv.suggestCustodyResult('x', '10'), null);
-  assert.strictEqual(inv.validateInventoryInput('FIXED', {}, { result: '正常', photoCount: 2 }), '需要 3 張照片，目前 2 張');
+  assert.strictEqual(inv.validateInventoryInput('FIXED', {}, { result: '正常', photoCount: 2 }), '需要 3 張照片，目前 2 張；拍不到請填原因（送 Super 核可）');
+  assert.strictEqual(inv.validateInventoryInput('FIXED', {}, { result: '正常', photoCount: 2, shortReason: '機櫃內拍不到標籤' }), '');
+  assert.strictEqual(inv.validateInventoryInput('FIXED', {}, { result: '正常', photoCount: 0, shortReason: 'x' }), '至少要拍 1 張照片');
   assert.strictEqual(inv.validateInventoryInput('FIXED', {}, { result: '壞掉', photoCount: 3 }), '請選擇盤點結果');
   assert.strictEqual(inv.validateInventoryInput('CUSTODY', {}, { result: '正常', photoCount: 1, quantity: '' }), '請填實際數量（整數）');
   assert.strictEqual(inv.validateInventoryInput('CUSTODY', {}, { result: '正常', photoCount: 1, quantity: '3' }), '');
+});
+
+test('照片不足：Super 以外待核可；待核可不算已盤也不算未盤', () => {
+  assert.strictEqual(inv.resultStatusFor('FIXED', {}, 3, false), '有效');
+  assert.strictEqual(inv.resultStatusFor('FIXED', {}, 2, false), '待核可');
+  assert.strictEqual(inv.resultStatusFor('FIXED', {}, 2, true), '有效');
+  const results = { A: R('A', '正常', { '狀態': '待核可' }), B: R('B', '正常') };
+  const s = inv.batchStats(['A', 'B', 'C'], results);
+  assert.deepStrictEqual([s.done, s.pending, s.missing], [1, ['A'], ['C']]);
+  assert.strictEqual(inv.matchInventoryFilter('未盤', results.A, true), false);
+  assert.strictEqual(inv.matchInventoryFilter('待核可', results.A, true), true);
+});
+
+test('作廢批次的結果當作沒有；補盤範圍用資產鍵；最近盤點依其他批次重算', () => {
+  assert.strictEqual(inv.inventoryState(R('A', '正常', { '狀態': '作廢' })), '');
+  const scope = inv.cleanScope({ '資產鍵': ['A', ' B ', 'A', ''], '部門代號': 'D1' });
+  assert.deepStrictEqual(scope, { '部門代號': 'D1', '資產鍵': ['A', 'B'] });
+  assert.strictEqual(inv.scopeText(scope), '部門 D1、指定 2 件');
+  assert.strictEqual(inv.followUpName('2026 年度固定資產盤點'), '2026 年度固定資產盤點（補盤）');
+  assert.strictEqual(inv.followUpName('X（補盤）'), 'X（補盤）');
+  const rows = [{ '資產編號': 'A', '增值次數': '0' }, { '資產編號': 'B', '增值次數': '0' }, { '資產編號': 'C', '增值次數': '0' }];
+  assert.deepStrictEqual(filterAssets('FIXED', rows, scope.資產鍵 ? { '資產鍵': scope['資產鍵'] } : {}, '').map((r) => r['資產編號']), ['A', 'B']);
+  const all = [
+    Object.assign(R('A', '損壞', { '盤點時間': '2026-01-01 10:00:00' }), { '類型': 'FIXED' }),
+    Object.assign(R('A', '正常', { '盤點時間': '2026-12-01 10:00:00', '狀態': '作廢' }), { '類型': 'FIXED' }),
+    Object.assign(R('A', '正常', { '盤點時間': '2026-06-01 10:00:00', '狀態': '待核可' }), { '類型': 'FIXED' }),
+  ];
+  const last = inv.lastValidResults(all, 'FIXED', ['A', 'B']);
+  assert.strictEqual(last.A['結果'], '損壞');
+  assert.strictEqual(last.B, null);
 });

@@ -9,11 +9,14 @@ if (typeof module !== 'undefined' && typeof ASSET_TYPES === 'undefined') {
 
 var BATCH_ACTIVE = '進行中';
 var BATCH_CLOSED = '已結束';
+var BATCH_VOID = '作廢'; // 測試或建錯的批次：不算正式盤點，結果與照片保留到 Super 永久刪除
 
 var INV_ONSITE = '現場';
 var INV_SELF = '自行';
 var RESULT_VALID = '有效';
 var RESULT_REJECTED = '退回';
+var RESULT_PENDING = '待核可'; // 照片不足：要 Super 核可才算已盤
+var RESULT_VOID = '作廢'; // 所屬批次作廢
 
 /** 可選的結果；第一個是正常。保管品多「數量不符」。 */
 var INVENTORY_RESULTS = {
@@ -38,13 +41,22 @@ function inventoryPhotoSlots(type, row) {
 /** 盤點清單用的篩選鍵（和 filterAssets 共用）；只有這些會存進批次範圍。 */
 var SCOPE_FIELDS = ['部門代號', '保管人代號', '經管人', '位置'];
 
-/** 只留範圍欄位、去空白。 */
+/** 補盤批次最多幾件（範圍直接列資產鍵）。 */
+var FOLLOW_UP_MAX = 4000;
+
+/** 只留範圍欄位、去空白；補盤批次的「資產鍵」（陣列）原樣保留（去重複、去空白）。 */
 function cleanScope(filters) {
   const out = {};
   SCOPE_FIELDS.forEach(function (k) {
     const v = String((filters || {})[k] || '').trim();
     if (v) out[k] = v;
   });
+  const keys = (filters || {})['資產鍵'];
+  if (Array.isArray(keys)) {
+    const seen = {};
+    out['資產鍵'] = keys.map(function (k) { return String(k || '').trim(); })
+      .filter(function (k) { if (!k || seen[k]) return false; seen[k] = true; return true; }).slice(0, FOLLOW_UP_MAX);
+  }
   return out;
 }
 
@@ -59,6 +71,7 @@ function scopeText(filters, managers) {
     parts.push('經管人 ' + (m && m.name ? m.name : f['經管人']));
   }
   if (f['位置']) parts.push('位置 ' + f['位置']);
+  if (f['資產鍵']) parts.push('指定 ' + f['資產鍵'].length + ' 件');
   return parts.length ? parts.join('、') : '全部';
 }
 
@@ -80,6 +93,16 @@ function isBatchActive(batch) {
   return !!batch && (batch['狀態'] || BATCH_ACTIVE) === BATCH_ACTIVE;
 }
 
+function isBatchVoid(batch) {
+  return !!batch && batch['狀態'] === BATCH_VOID;
+}
+
+/** 補盤批次的名稱：原名稱加「（補盤）」，已經是補盤的不重複加。 */
+function followUpName(name) {
+  const n = String(name || '').trim();
+  return /（補盤）$/.test(n) ? n : n + '（補盤）';
+}
+
 /**
  * 每件資產在某批次的最新一筆結果：{ 資產鍵: 結果列 }。
  * 同一件盤兩次以最後一次為準（依盤點時間，再依結果編號）。
@@ -97,10 +120,14 @@ function latestResults(resultRows, batchId) {
   return out;
 }
 
-/** 一件資產在本次批次的狀態：''（未盤）、已盤、退回。 */
+/** 一件資產在本次批次的狀態：''（未盤；批次作廢的結果也算沒有）、已盤、退回、待核可。 */
 function inventoryState(result) {
   if (!result) return '';
-  return (result['狀態'] || RESULT_VALID) === RESULT_REJECTED ? '退回' : '已盤';
+  const st = result['狀態'] || RESULT_VALID;
+  if (st === RESULT_VOID) return '';
+  if (st === RESULT_REJECTED) return '退回';
+  if (st === RESULT_PENDING) return '待核可';
+  return '已盤';
 }
 
 /** 結果是否異常（不是正常）；退回的不算。 */
@@ -115,27 +142,30 @@ function isAbnormal(result) {
 function matchInventoryFilter(value, result, inScope) {
   const st = inventoryState(result);
   if (value === '已盤') return st === '已盤';
-  if (value === '未盤') return inScope && st !== '已盤';
+  if (value === '未盤') return inScope && st !== '已盤' && st !== '待核可';
   if (value === '自行') return st === '已盤' && result['方式'] === INV_SELF;
   if (value === '退回') return st === '退回';
+  if (value === '待核可') return st === '待核可';
   if (value === '異常') return isAbnormal(result);
   return true;
 }
 
 /**
  * 批次進度。scopeKeys：範圍內的資產鍵；results：latestResults()。
- * 回傳 { total, done, self, rejected, abnormal, missing（未盤的鍵）, extra（範圍外卻盤到的鍵） }。
+ * 回傳 { total, done, self, rejected, abnormal, missing（未盤的鍵，含被退回）, pending（待核可的鍵）, extra（範圍外卻盤到的鍵） }。
  */
 function batchStats(scopeKeys, results) {
   const scope = {};
   (scopeKeys || []).forEach(function (k) { scope[k] = true; });
-  const s = { total: (scopeKeys || []).length, done: 0, self: 0, rejected: 0, abnormal: 0, missing: [], extra: [] };
+  const s = { total: (scopeKeys || []).length, done: 0, self: 0, rejected: 0, abnormal: 0, missing: [], pending: [], extra: [] };
   (scopeKeys || []).forEach(function (k) {
     const r = results[k];
     if (inventoryState(r) === '已盤') {
       s.done++;
       if (r['方式'] === INV_SELF) s.self++;
       if (isAbnormal(r)) s.abnormal++;
+    } else if (inventoryState(r) === '待核可') {
+      s.pending.push(k);
     } else {
       s.missing.push(k);
       if (inventoryState(r) === '退回') s.rejected++;
@@ -154,20 +184,49 @@ function suggestCustodyResult(quantity, bookQuantity) {
   return n === parseInt(bookQuantity, 10) ? '正常' : '數量不符';
 }
 
-/** 檢查盤點輸入；回傳錯誤訊息或空字串。photoCount：已上傳成功的照片數。 */
+/**
+ * 檢查盤點輸入；回傳錯誤訊息或空字串。photoCount：照片張數。
+ * 照片不足時要填 shortReason（拍不到的原因），送出後待 Super 核可；至少要一張。
+ */
 function validateInventoryInput(type, row, input) {
   const results = INVENTORY_RESULTS[type];
   if (results.indexOf(input.result) === -1) return '請選擇盤點結果';
   const need = inventoryPhotoSlots(type, row).length;
-  if ((input.photoCount || 0) < need) return '需要 ' + need + ' 張照片，目前 ' + (input.photoCount || 0) + ' 張';
+  const have = input.photoCount || 0;
+  if (have < need) {
+    if (!have) return '至少要拍 1 張照片';
+    if (!String(input.shortReason || '').trim()) return '需要 ' + need + ' 張照片，目前 ' + have + ' 張；拍不到請填原因（送 Super 核可）';
+  }
   if (type === 'CUSTODY' && !/^\d+$/.test(String(input.quantity === undefined ? '' : input.quantity).trim())) return '請填實際數量（整數）';
   return '';
 }
 
+/** 照片不足時這筆結果的狀態：Super 自己盤直接有效，其他人待核可。 */
+function resultStatusFor(type, row, photoCount, isSuper) {
+  if (photoCount >= inventoryPhotoSlots(type, row).length || isSuper) return RESULT_VALID;
+  return RESULT_PENDING;
+}
+
+/**
+ * 作廢批次後，每件資產的「最近盤點」要依其他批次重算：回傳 { 資產鍵: 最近一筆有效結果或 null }。
+ * rows：盤點結果（已排除作廢的批次）；keys：要重算的資產鍵；type：類型。
+ */
+function lastValidResults(rows, type, keys) {
+  const want = {};
+  (keys || []).forEach(function (k) { want[k] = null; });
+  (rows || []).forEach(function (r) {
+    if (r['類型'] !== type || !(r['資產鍵'] in want) || (r['狀態'] || RESULT_VALID) !== RESULT_VALID) return;
+    const cur = want[r['資產鍵']];
+    if (!cur || String(r['盤點時間']) > String(cur['盤點時間'])) want[r['資產鍵']] = r;
+  });
+  return want;
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
-    BATCH_ACTIVE, BATCH_CLOSED, INV_ONSITE, INV_SELF, RESULT_VALID, RESULT_REJECTED, INVENTORY_RESULTS, INVENTORY_PHOTO_SLOTS,
-    SCOPE_FIELDS, inventoryPhotoSlots, cleanScope, scopeText, nextBatchId, isBatchActive, latestResults, inventoryState,
-    isAbnormal, matchInventoryFilter, batchStats, suggestCustodyResult, validateInventoryInput,
+    BATCH_ACTIVE, BATCH_CLOSED, BATCH_VOID, INV_ONSITE, INV_SELF, RESULT_VALID, RESULT_REJECTED, RESULT_PENDING, RESULT_VOID,
+    INVENTORY_RESULTS, INVENTORY_PHOTO_SLOTS, SCOPE_FIELDS, FOLLOW_UP_MAX, inventoryPhotoSlots, cleanScope, scopeText, nextBatchId,
+    isBatchActive, isBatchVoid, followUpName, latestResults, inventoryState, isAbnormal, matchInventoryFilter, batchStats,
+    suggestCustodyResult, validateInventoryInput, resultStatusFor, lastValidResults,
   };
 }

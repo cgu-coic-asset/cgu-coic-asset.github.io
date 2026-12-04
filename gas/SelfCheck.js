@@ -8,7 +8,7 @@
  * 有批次時只列批次範圍內的資產。回傳 { batch, batches, unit, rows: [{ 資產編號, 名稱, 保管人…, entry }] }。
  */
 function selfCheckData_(payload) {
-  const batches = readRows_(batchSheet_()).filter(function (b) { return b['類型'] === 'FIXED'; }).map(publicRow_).reverse();
+  const batches = readRows_(batchSheet_()).filter(function (b) { return b['類型'] === 'FIXED' && !isBatchVoid(b); }).map(publicRow_).reverse();
   const batchId = String(payload.batchId || '');
   const batch = batchId ? batches.find(function (b) { return b['批次編號'] === batchId; }) : null;
   if (batchId && !batch) throw new AppError('NOT_FOUND', '找不到這個固定資產盤點批次');

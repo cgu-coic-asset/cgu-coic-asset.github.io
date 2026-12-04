@@ -33,6 +33,11 @@ function actions_() {
     'inventory.active': { perm: 'inventory.self', handler: inventoryActive_ },
     'inventory.photo': { perm: 'inventory.self', write: true, handler: inventoryPhoto_ },
     'inventory.record': { perm: 'inventory.self', write: true, handler: inventoryRecord_ },
+    'inventory.submit': { perm: 'inventory.self', write: true, handler: inventorySubmit_ },
+    'inventory.approve': { perm: 'inventory.approve', write: true, handler: inventoryApprove_ },
+    'inventory.voidBatch': { perm: 'inventory.approve', write: true, handler: inventoryVoidBatch_ },
+    'inventory.restoreBatch': { perm: 'inventory.approve', write: true, handler: inventoryRestoreBatch_ },
+    'inventory.purgeBatch': { perm: 'inventory.approve', write: true, handler: inventoryPurgeBatch_ },
     // 異常案件：Admin 登記（自動停借）；只有 Super 能結案
     'case.list': { perm: 'case.open', handler: caseList_ },
     'case.open': { perm: 'case.open', write: true, handler: caseOpen_ },
