@@ -4730,14 +4730,34 @@ function detailView(d) {
     spec: d['規格'] || item['規格'] || '', asset: item['資產編號'] || '', status: d['狀態'], photos: d.photos || [] };
 }
 
-/** 案件說明（L03 用）：未結的要寫清楚，避免被當成已完全還清。 */
-function l03CaseNote(cases, detailIds) {
+/** 案件目前的處理情形（L03 用）：已結案寫處理結果與日期，未結寫狀態。 */
+function l03CaseState(c, office) {
+  if (c['狀態'] !== '已結案') return { ok: false, text: c['狀態'] || '處理中', en: c['狀態'] === '待裁定' ? 'Pending decision' : 'In progress' };
+  const extra = office ? [c['收到品名規格'], c['裁定結果']].filter(Boolean).join('；') : '';
+  return { ok: true, text: '已結案' + (c['處理結果'] ? '：' + c['處理結果'] : '') + (extra ? '（' + extra + '）' : '') +
+    (c['結案時間'] ? '，' + String(c['結案時間']).slice(0, 10) : ''), en: 'Closed' };
+}
+
+/**
+ * 異常案件處理情形（L03 用）：列出相關案件與目前狀態（以列印當時為準），
+ * 這樣缺件、損壞處理完後重印，就看得到已結案，不會只看到「缺件」。未結的另外寫清楚不代表已處理完畢。
+ */
+function l03CasesHtml(cases, detailIds, codeOf, office) {
   const mine = (cases || []).filter((c) => !detailIds || detailIds.indexOf(c['來源編號']) !== -1);
+  if (!mine.length) return '';
   const open = mine.filter((c) => c['狀態'] !== '已結案');
-  if (!open.length) return '';
-  return '<div class="slip-see l05-pending">尚有異常案件 ' + esc(open.map((c) => c['案件編號'] + '（' + c['狀態'] + '）').join('、')) +
-    '：結案前借用人仍列在未歸還清單，本收據不代表已全部處理完畢。<span class="en">Open case(s) ' + esc(open.map((c) => c['案件編號']).join(', ')) +
-    ': the borrower stays on the outstanding list until closed; this receipt is not a final clearance.</span></div>';
+  return '<h2 class="slip-h">異常案件處理情形 <span class="en">Case status</span>（' + esc(taipeiToday()) + ' 列印時 <span class="en">as of printing</span>）</h2>' +
+    '<table class="grid-table slip-items l03-small"><thead><tr><th>案件編號 <span class="en">Case</span></th><th>物品 <span class="en">Item</span></th><th>類型 <span class="en">Type</span></th>' +
+    (office ? '<th>處理方式</th>' : '') + '<th>處理情形 <span class="en">Status</span></th></tr></thead><tbody>' +
+    mine.map((c) => {
+      const st = l03CaseState(c, office);
+      return '<tr><td>' + esc(c['案件編號']) + '</td><td>' + esc(codeOf(c['來源編號']) || '') + '</td><td>' + esc(c['異常類型'] || '') + '</td>' +
+        (office ? '<td>' + esc(c['處理方式'] || '—') + '</td>' : '') + '<td><strong style="color:var(--' + (st.ok ? 'ok' : 'bad') + ')">' + esc(st.text) + '</strong> <span class="en">' + st.en + '</span></td></tr>';
+    }).join('') + '</tbody></table>' +
+    (open.length ? '<div class="slip-see l05-pending">尚有異常案件 ' + esc(open.map((c) => c['案件編號'] + '（' + (c['狀態'] || '處理中') + '）').join('、')) +
+      '：結案前借用人仍列在未歸還清單，本收據不代表已全部處理完畢。<span class="en">Open case(s) ' + esc(open.map((c) => c['案件編號']).join(', ')) +
+      ': the borrower stays on the outstanding list until closed; this receipt is not a final clearance.</span></div>'
+      : '<p class="meta">以上異常案件均已處理完畢。<span class="en">All cases above have been closed.</span></p>');
 }
 
 /**
@@ -4767,7 +4787,11 @@ function l03Html(ctx) {
     const cond = (b.conditions || {})[d.id] || '';
     const back = d.photos.filter((p) => p.purpose === '歸還').map((p) => p.name);
     return '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(d.code) + '</strong></td><td>' + esc(d.name) + (d.spec ? '<div class="meta">' + esc(d.spec) + '</div>' : '') + '</td>' +
-      (ctx.office ? '<td>' + esc(d.asset || '—') + '</td>' : '') + '<td><strong' + (cond && cond !== '正常' ? ' style="color:var(--bad)"' : '') + '>' + esc(cond) + '</strong></td>' +
+      (ctx.office ? '<td>' + esc(d.asset || '—') + '</td>' : '') + '<td><strong' + (cond && cond !== '正常' ? ' style="color:var(--bad)"' : '') + '>' + esc(cond) + '</strong>' +
+      (ctx.cases || []).filter((c) => c['來源編號'] === d.id).map((c) => {
+        const st = l03CaseState(c, false);
+        return '<div class="meta" style="color:var(--' + (st.ok ? 'ok' : 'bad') + ')">→ ' + esc(c['案件編號'] + ' ' + st.text) + '</div>';
+      }).join('') + '</td>' +
       (ctx.office ? '<td class="meta">' + esc(back.join('、')) + '</td>' : '') + '</tr>';
   }).join('');
   const table = '<table class="grid-table slip-items"><thead><tr><th>#</th><th>系所編號 <span class="en">No.</span></th><th>名稱／規格 <span class="en">Item</span></th>' +
@@ -4776,9 +4800,11 @@ function l03Html(ctx) {
   const openCase = (ctx.cases || []).some((c) => c['狀態'] !== '已結案');
   const status = closing
     ? (openCase ? '<div class="l03-done">物品全部歸還；異常案件另案處理 <span class="en">All items returned — open case(s) handled separately</span></div>'
+      : (ctx.cases || []).length ? '<div class="l03-done">全部歸還，異常案件已處理完畢，本單結案 <span class="en">All items returned and all cases closed — loan closed</span></div>'
       : '<div class="l03-done">全部歸還，本單結案 <span class="en">All items returned — loan closed</span></div>')
     : left.length ? '<p><strong>尚未歸還 <span class="en">Still on loan</span>（' + left.length + ' 件）</strong>：' + esc(left.map((d) => d.code + ' ' + d.name).join('、')) + '</p>' : '';
-  const caseNote = l03CaseNote(ctx.cases, ctx.office ? null : mine.map((d) => d.id).concat(left.map((d) => d.id)));
+  const codeOf = (detailId) => (all.find((d) => d.id === detailId) || {}).code;
+  const caseNote = l03CasesHtml(ctx.cases, ctx.office ? null : mine.map((d) => d.id).concat(left.map((d) => d.id)), codeOf, ctx.office);
   let history = '';
   if (ctx.office) {
     const ev = loanHistory(ctx);
@@ -4826,8 +4852,8 @@ function loanHistory(ctx) {
     ev.push({ time: b.time, what: b.closing ? '歸還（結案）' : '分批歸還', doc: 'L03 ' + b.no, by: who(b.handler), note: b.detailIds.length + ' 件' + (bad ? '，' + bad + ' 件異常' : '') });
   });
   (ctx.cases || []).forEach((c) => {
-    ev.push({ time: c['登記時間'], what: '異常案件', doc: 'L04 ' + c['案件編號'], note: c['異常類型'] + '｜' + c['狀態'] });
-    if (c['結案時間']) ev.push({ time: c['結案時間'], what: '案件結案', doc: c['案件編號'] });
+    ev.push({ time: c['登記時間'], what: '異常案件', doc: 'L04 ' + c['案件編號'], note: c['異常類型'] + (c['處理方式'] ? '｜' + c['處理方式'] : '') });
+    if (c['結案時間']) ev.push({ time: c['結案時間'], what: '案件結案', doc: c['案件編號'], note: [c['處理結果'], c['收到品名規格'], c['裁定結果']].filter(Boolean).join('；') });
   });
   if (l['狀態'] === LOAN_VOID) ev.push({ time: l['修改時間'], what: '作廢', note: l['作廢原因'] || '' });
   return ev.filter((e) => e.time).sort((a, b) => String(a.time).localeCompare(String(b.time)));

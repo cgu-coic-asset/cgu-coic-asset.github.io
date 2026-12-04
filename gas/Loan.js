@@ -226,7 +226,10 @@ function loanLookup_(payload) {
       conditions: b.detailIds.reduce(function (o, x) { const d = rawDetails.find(function (y) { return y['明細編號'] === x; }); o[x] = d ? returnCondition(d) : ''; return o; }, {}),
       detailIds: b.detailIds };
   });
-  out.cases = cases.map(function (c) { return { '案件編號': c['案件編號'], '狀態': c['狀態'], '來源編號': c['來源編號'] }; });
+  // 案件處理結果也給（L03 重印時要看得到已結案，不然只看到「缺件」容易誤會）；不給說明、結案說明
+  out.cases = cases.map(function (c) {
+    return { '案件編號': c['案件編號'], '狀態': c['狀態'], '來源編號': c['來源編號'], '異常類型': c['異常類型'], '處理結果': c['處理結果'], '結案時間': c['結案時間'] };
+  });
   return { loan: out, unit: setting_('單位名稱'), units: loadUnits_() };
 }
 
@@ -347,7 +350,8 @@ function loanReturns_(id, details) {
 /** 這張單借還時開的異常案件（來源編號＝明細編號）。 */
 function loanCases_(id) {
   return readRows_(caseSheet_()).filter(function (c) { return String(c['來源編號'] || '').indexOf(id + '-') === 0; }).map(function (c) {
-    return { '案件編號': c['案件編號'], '狀態': c['狀態'], '異常類型': c['異常類型'], '來源編號': c['來源編號'], '登記時間': c['登記時間'], '結案時間': c['結案時間'] || '' };
+    return { '案件編號': c['案件編號'], '狀態': c['狀態'], '異常類型': c['異常類型'], '來源編號': c['來源編號'], '登記時間': c['登記時間'], '結案時間': c['結案時間'] || '',
+      '處理方式': c['處理方式'] || '', '處理結果': c['處理結果'] || '', '收到品名規格': c['收到品名規格'] || '', '裁定結果': c['裁定結果'] || '' };
   });
 }
 
