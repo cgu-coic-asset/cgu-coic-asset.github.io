@@ -6274,8 +6274,8 @@ async function viewSystem(view) {
     '<p>有 LOG 的年份：' + (d.logYears.map((y) => esc(y) + (d.archivedLogs.indexOf(y) !== -1 ? '（已封存）' : '')).join('、') || '無') + '</p>' +
     (toArchive.length ? '<div class="row"><button type="button" id="syArchive">封存 ' + toArchive.join('、') + ' 年</button></div>' : '') + '</div>' +
     '<div class="card"><h2>交接與重建</h2><div id="hoBox"><p class="muted">載入中…</p></div></div>' +
-    '<div class="card"><h2>資料重置（正式上線前）</h2><p class="meta muted">把測試期的資料全部清掉，重新匯入學校清冊、重新建檔。會清空固定資產、保管品、系所物品、照片、盤點、借用、異常案件、候補、續借、借用記錄表輸出；' +
-    '雲端的資產照片與借用、案件檔案移到垃圾桶（30 天內可救回，NAS 上的不會刪）。保留帳號、設定、保管單位、備份紀錄、操作紀錄，以及<strong>臨時借用</strong>（單子與附件都不動）。執行前自動備份，備份失敗就不動。' +
+    '<div class="card"><h2>資料重置（正式上線前）</h2><p class="meta muted">把測試期的資料全部清掉，重新匯入學校清冊、重新建檔。會清空固定資產、保管品、系所物品、照片、盤點、借用、異常案件、臨時借用、候補、續借、借用記錄表輸出；' +
+    '雲端的資產照片與借用、案件檔案移到垃圾桶（30 天內可救回，NAS 上的不會刪）。保留帳號、設定、保管單位、備份紀錄與操作紀錄。執行前自動備份，備份失敗就不動。' +
     '重置後新建的系所物品 ID 接續舊號，<strong>舊貼紙要撕掉重印</strong>；各手機尚未上傳的盤點照片也請先送完或捨棄。</p>' +
     '<div class="row"><button type="button" class="danger" id="syReset">資料重置…</button></div></div>' +
     '<div class="meta muted" id="syMsg"></div><a class="btn" href="#/">回首頁</a>';
