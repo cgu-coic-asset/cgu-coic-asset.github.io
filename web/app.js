@@ -4319,7 +4319,8 @@ function renderCase(view, data) {
     (open && isSuper ? '<div class="card"><h2>結案（Super）</h2><label for="cResult">處理結果</label><select id="cResult">' + CASE_RESULTS.map((r) => '<option>' + r + '</option>').join('') + '</select>' +
       '<p class="meta muted">報廢：資產改為報廢。其他：這件沒有別的未結案件時，停借改回在庫。</p><label for="cNote">結案說明</label><textarea id="cNote" rows="2"></textarea>' +
       '<div id="cErr" class="meta" style="color:var(--bad);margin-top:6px"></div><div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" class="primary" id="cClose">結案</button></div></div>' : '') +
-    '<a class="btn" href="#/cases">回異常案件</a>';
+    '<div class="row spread"><a class="btn" href="#/cases">回異常案件</a>' +
+    (can(state.me.role, 'case.purge') ? '<button type="button" class="danger" id="cPurge">永久刪除（測試案件）</button>' : '') + '</div>';
   const drawFields = () => {
     if (!$('#cFields')) return;
     const m = (view.querySelector('input[name=cMethod]:checked') || {}).value || '';
@@ -4347,6 +4348,28 @@ function renderCase(view, data) {
     $('#cFile').value = '';
     if (!file) return;
     try { toast('上傳中…'); const r = await uploadPicked(file, 'case.attach', { id }); toast('已上傳'); renderCase(view, r); } catch (e) { toast(e.message, true); }
+  };
+  if ($('#cPurge')) $('#cPurge').onclick = () => {
+    const dlg = $('#dialog');
+    const form = $('#dialogForm');
+    form.innerHTML = '<h2>永久刪除 ' + esc(id) + '</h2><p class="meta">只用在測試或建錯的案件。案件與附件都會刪除，不能復原；資產狀態當作這個案件沒發生過' +
+      '（停借改回在庫，結案結果是報廢的改回在庫）。操作紀錄會留下案件內容摘要。真的異常請用結案，不要刪除。</p>' +
+      '<label for="pReason">原因</label><input id="pReason" value="測試資料" maxlength="200">' +
+      '<label for="pConfirm">輸入案件編號 ' + esc(id) + ' 確認</label><input id="pConfirm" autocomplete="off" autocapitalize="characters">' +
+      '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button type="button" class="danger" id="pGo">永久刪除</button></div>';
+    dlg.showModal();
+    $('#pGo').onclick = async (ev) => {
+      if ($('#pConfirm').value.trim().toUpperCase() !== id) { toast('案件編號不符', true); return; }
+      if (!$('#pReason').value.trim()) { toast('請填原因', true); return; }
+      ev.target.disabled = true;
+      try {
+        const r = await api('case.delete', { id, confirm: $('#pConfirm').value, reason: $('#pReason').value });
+        dlg.close();
+        toast('已永久刪除' + (r.status ? '，資產改為' + r.status : ''));
+        if (state.assets) delete state.assets[type];
+        location.hash = '#/cases';
+      } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+    };
   };
   if ($('#cClose')) $('#cClose').onclick = async (ev) => {
     const fields = needMethod ? collect() : {};

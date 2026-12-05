@@ -42,6 +42,7 @@ var PERMISSIONS = {
   'case.open': [ROLE_ADMIN, ROLE_SUPER],
   'user.manage': [ROLE_ADMIN, ROLE_SUPER],
   'case.close': [ROLE_SUPER],
+  'case.purge': [ROLE_SUPER], // 永久刪除（測試）案件
   'inventory.approve': [ROLE_SUPER], // 照片不足核可、批次作廢／還原／永久刪除
   // 回收區的借用單立即永久刪除（作廢、重新申請用 loan.manage）
   'loan.purge': [ROLE_SUPER],

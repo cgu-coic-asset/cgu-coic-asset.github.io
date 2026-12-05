@@ -98,6 +98,16 @@ function statusAfterCaseClose(result, currentStatus, otherOpenCount) {
   return currentStatus === '停借' ? '在庫' : null;
 }
 
+/**
+ * 永久刪除案件（測試案件）後資產該變成的狀態，等於當作這個案件沒發生過：
+ * 未結案→同一般結案（沒有其他處理中案件且停借→在庫）；結案結果報廢→報廢改回在庫（只有案件會把資產改報廢）；其他不改。
+ */
+function statusAfterCasePurge(c, currentStatus, otherOpenCount) {
+  if (isCaseOpen(c)) return statusAfterCaseClose('', currentStatus, otherOpenCount);
+  if (c['處理結果'] === '報廢' && currentStatus === '報廢') return (otherOpenCount || 0) > 0 ? '停借' : '在庫';
+  return null;
+}
+
 /** 每件資產處理中的案件數：{ 類型:鍵: n }。 */
 function openCaseCounts(caseRows) {
   const out = {};
@@ -114,6 +124,6 @@ if (typeof module !== 'undefined') {
     CASE_DECIDING, CASE_METHOD_REPLACE, CASE_METHOD_COLLEGE, CASE_METHOD_UNIV, CASE_METHODS, CASE_DAMAGE_TYPES, CASE_LEVEL_MAJOR, CASE_LEVEL_MINOR,
     defaultCaseMethod, caseStatusFor, caseCloseErrors, caseLoanId,
     CASE_TYPES, CASE_RESULTS, CASE_OPEN, CASE_CLOSED, CASE_SOURCES, nextCaseId, isCaseOpen, statusAfterCaseOpen,
-    statusAfterCaseClose, openCaseCounts,
+    statusAfterCaseClose, statusAfterCasePurge, openCaseCounts,
   };
 }

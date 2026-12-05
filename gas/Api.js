@@ -45,6 +45,7 @@ function actions_() {
     'case.list': { perm: 'case.open', handler: caseList_ },
     'case.open': { perm: 'case.open', write: true, handler: caseOpen_ },
     'case.close': { perm: 'case.close', write: true, handler: caseClose_ },
+    'case.delete': { perm: 'case.purge', write: true, handler: caseDelete_ },
     // 處理方式、裁定欄位、附件（Admin），L04 列印用
     'case.get': { perm: 'case.open', handler: caseGet_ },
     'clearance.data': { perm: 'clearance.view', handler: clearanceData_ },

@@ -24,6 +24,16 @@ test('結案後：報廢→報廢；其他結果且沒有別的案件→停借�
   assert.strictEqual(c.statusAfterCaseClose('已修復', '借出', 0), null);
 });
 
+test('永久刪除案件後的資產狀態', () => {
+  const open = { '狀態': '處理中' };
+  assert.strictEqual(c.statusAfterCasePurge(open, '停借', 0), '在庫');
+  assert.strictEqual(c.statusAfterCasePurge(open, '停借', 1), null);
+  assert.strictEqual(c.statusAfterCasePurge(open, '借出', 0), null);
+  assert.strictEqual(c.statusAfterCasePurge({ '狀態': '已結案', '處理結果': '報廢' }, '報廢', 0), '在庫');
+  assert.strictEqual(c.statusAfterCasePurge({ '狀態': '已結案', '處理結果': '已修復' }, '在庫', 0), null);
+  assert.strictEqual(c.statusAfterCasePurge({ '狀態': '已結案', '處理結果': '已修復' }, '停借', 0), null);
+});
+
 test('處理中案件數與清單篩選', () => {
   const cases = [
     { '案件編號': 'A1', '類型': 'FIXED', '資產鍵': 'A', '狀態': '處理中' },

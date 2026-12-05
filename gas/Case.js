@@ -47,7 +47,11 @@ function caseOpen_(payload, actor) {
   const all = readRows_(sh);
   const now = new Date();
   const nowText = now_();
-  const id = nextCaseId(all.map(function (r) { return r['案件編號']; }), Utilities.formatDate(now, TZ, 'yyyyMMdd'));
+  // 案件編號另記在指令碼屬性 LAST_CASE_ID，永久刪除過的編號不會再發出
+  const props = PropertiesService.getScriptProperties();
+  const id = nextCaseId(all.map(function (r) { return r['案件編號']; }).concat([props.getProperty('LAST_CASE_ID') || '']),
+    Utilities.formatDate(now, TZ, 'yyyyMMdd'));
+  props.setProperty('LAST_CASE_ID', id);
   const source = CASE_SOURCES.indexOf(payload.source) !== -1 ? payload.source : '現場';
   const level = caseLevelOf_(type, main);
   const method = defaultCaseMethod(payload.caseType, level);
@@ -99,6 +103,39 @@ function caseClose_(payload, actor) {
   writeLog_(actor, '結案異常', importTarget_(type).label, rec['資產鍵'], Object.assign({ 案件編號: rec['案件編號'] }, changed.before),
     Object.assign({ 處理結果: payload.result, 其他處理中案件: otherOpen }, changed.after), note);
   return publicRow_(result.row);
+}
+
+/**
+ * 永久刪除案件（只有 Super，給測試案件用）。payload：{ id, confirm（再輸入一次案件編號）, reason }。
+ * 案件列刪除、附件移到雲端垃圾桶；資產狀態當作這個案件沒發生過（見 statusAfterCasePurge）；LOG 留案件內容摘要。
+ */
+function caseDelete_(payload, actor) {
+  const rec = findCase_(payload.id);
+  const id = rec['案件編號'];
+  if (String(payload.confirm || '').trim().toUpperCase() !== id) throw new AppError('BAD_REQUEST', '請輸入案件編號確認');
+  const reason = String(payload.reason || '').trim().slice(0, 200);
+  if (!reason) throw new AppError('BAD_REQUEST', '請填刪除原因');
+
+  const type = rec['類型'];
+  const others = readRows_(caseSheet_()).filter(function (r) {
+    return r['案件編號'] !== id && r['類型'] === type && r['資產鍵'] === rec['資產鍵'] && isCaseOpen(r);
+  }).length;
+  const files = String(rec['附件'] || '').split(',').filter(Boolean);
+  files.forEach(function (fid) { try { DriveApp.getFileById(fid).setTrashed(true); } catch (e) { /* 檔案已不在 */ } });
+  deleteRowsWhere_(caseSheet_(), function (r) { return r['案件編號'] === id; });
+
+  const nowText = now_();
+  let changed = { before: {}, after: {} };
+  try {
+    const main = findAssetRows_(type, rec['資產鍵'])[0];
+    const next = statusAfterCasePurge(rec, assetStatus(main), others);
+    if (next) changed = setAssetStatus_(type, main, next, actor, nowText);
+  } catch (e) { /* 資產已不在，只刪案件 */ }
+  writeLog_(actor, '永久刪除異常案件', importTarget_(type).label, rec['資產鍵'],
+    Object.assign({ 案件編號: id, 異常類型: rec['異常類型'], 來源: rec['來源'] + (rec['來源編號'] ? ' ' + rec['來源編號'] : ''),
+      狀態: rec['狀態'], 處理結果: rec['處理結果'] || '', 說明: rec['說明'] }, changed.before),
+    Object.assign({ 附件數: files.length }, changed.after), reason);
+  return { id: id, status: changed.after['狀態'] || '' };
 }
 
 // ---------- 處理方式、裁定與 L04（M2-17）----------
