@@ -66,8 +66,48 @@ function compareItemCodes(a, b) {
   return pa.prefix < pb.prefix ? -1 : pa.prefix > pb.prefix ? 1 : pa.num - pb.num;
 }
 
+/**
+ * 系所物品勾選刪除（建錯、建重複的）：只能刪沒有任何紀錄的——沒借過（含申請中、換件前的原申請物品）、
+ * 沒有盤點結果、沒有異常案件、沒寫在臨時借用單上。建檔照片不算紀錄（一併刪除）。
+ * refs：{ loanDetails, results, cases, tempLoans }（作業分頁的列）。回傳 { ok: [物品ID], blocked: [{ id, reasons }] }。
+ */
+function itemDeleteCheck(ids, refs) {
+  refs = refs || {};
+  const why = {};
+  const add = function (id, reason) {
+    if (!why[id]) why[id] = [];
+    if (why[id].indexOf(reason) === -1) why[id].push(reason);
+  };
+  const want = {};
+  (ids || []).forEach(function (id) { want[id] = true; });
+  (refs.loanDetails || []).forEach(function (d) {
+    if (d['類型'] === 'ITEM' && want[d['資產鍵']]) add(d['資產鍵'], '有借用紀錄');
+    if (want[d['申請物品']]) add(d['申請物品'], '有借用紀錄');
+  });
+  (refs.results || []).forEach(function (r) { if (r['類型'] === 'ITEM' && want[r['資產鍵']]) add(r['資產鍵'], '有盤點結果'); });
+  (refs.cases || []).forEach(function (c) { if (c['類型'] === 'ITEM' && want[c['資產鍵']]) add(c['資產鍵'], '有異常案件'); });
+  (refs.tempLoans || []).forEach(function (t) {
+    let list = t['物品'];
+    if (typeof list === 'string') { try { list = JSON.parse(list || '[]'); } catch (e) { list = []; } }
+    (list || []).forEach(function (it) { if (it['類型'] === 'ITEM' && want[it['鍵']]) add(it['鍵'], '在臨時借用單上'); });
+  });
+  const ok = [];
+  const blocked = [];
+  Object.keys(want).forEach(function (id) {
+    if (why[id]) blocked.push({ id: id, reasons: why[id] }); else ok.push(id);
+  });
+  return { ok: ok, blocked: blocked };
+}
+
+/** 刪除或重置前要保留的最大物品ID：之後新建的接續它，舊貼紙的 QR 不會指到新物品。 */
+function lastItemId(existingIds) {
+  const next = nextItemId(existingIds);
+  const n = parseInt(next.slice(1), 10) - 1;
+  return n > 0 ? 'I' + pad_(n, 6) : '';
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
-    ITEM_CODE_DIGITS, normalizeItemPrefix, normalizeItemCode, itemCodeParts, nextItemCodes, nextItemId, compareItemCodes,
+    ITEM_CODE_DIGITS, normalizeItemPrefix, normalizeItemCode, itemCodeParts, nextItemCodes, nextItemId, compareItemCodes, itemDeleteCheck, lastItemId,
   };
 }

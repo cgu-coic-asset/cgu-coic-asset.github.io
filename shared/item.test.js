@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const {
-  normalizeItemPrefix, normalizeItemCode, itemCodeParts, nextItemCodes, nextItemId, compareItemCodes,
+  normalizeItemPrefix, normalizeItemCode, itemCodeParts, nextItemCodes, nextItemId, compareItemCodes, itemDeleteCheck, lastItemId,
 } = require('./item.js');
 
 test('前綴：英數字轉大寫，其他不收', () => {
@@ -36,4 +36,23 @@ test('物品ID 接續最大值', () => {
 test('排序：前綴、號碼大小，沒編號最後', () => {
   const list = ['NX2-010', '', 'COIC-002', 'NX2-002', 'COIC-010'];
   assert.deepStrictEqual(list.sort(compareItemCodes), ['COIC-002', 'COIC-010', 'NX2-002', 'NX2-010', '']);
+});
+
+test('系所物品刪除：有任何紀錄的跳過', () => {
+  const r = itemDeleteCheck(['I1', 'I2', 'I3', 'I4', 'I5', 'I6'], {
+    loanDetails: [{ '類型': 'ITEM', '資產鍵': 'I2' }, { '類型': 'ITEM', '資產鍵': 'X', '申請物品': 'I3' }, { '類型': 'FIXED', '資產鍵': 'I1' }],
+    results: [{ '類型': 'ITEM', '資產鍵': 'I4' }],
+    cases: [{ '類型': 'ITEM', '資產鍵': 'I4' }],
+    tempLoans: [{ '物品': JSON.stringify([{ '類型': 'ITEM', '鍵': 'I5' }, { '類型': '', '鍵': '' }]) }, { '物品': '壞掉的' }],
+  });
+  assert.deepStrictEqual(r.ok, ['I1', 'I6']);
+  assert.deepStrictEqual(r.blocked, [
+    { id: 'I2', reasons: ['有借用紀錄'] }, { id: 'I3', reasons: ['有借用紀錄'] },
+    { id: 'I4', reasons: ['有盤點結果', '有異常案件'] }, { id: 'I5', reasons: ['在臨時借用單上'] },
+  ]);
+});
+
+test('保留的最大物品ID', () => {
+  assert.strictEqual(lastItemId(['I000003', 'I000010', '']), 'I000010');
+  assert.strictEqual(lastItemId([]), '');
 });

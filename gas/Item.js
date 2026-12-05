@@ -171,6 +171,52 @@ function itemCreate_(payload, actor) {
   return saveNewItems_(sh, all, buildItems_(defs, all, actor, now_()), actor, payload.reason);
 }
 
+/**
+ * 勾選刪除系所物品（建錯、建重複的；Admin、Super）。payload：{ ids: [物品ID], reason, dryRun }。
+ * 只刪沒有任何紀錄的（規則見 itemDeleteCheck），其餘跳過並列出原因；建檔照片紀錄刪除、檔案移到垃圾桶。
+ * 先把最大物品ID記到 LAST_ITEM_ID，刪掉的 ID 不會再發，舊貼紙的 QR 不會指到新物品。每件寫 LOG（留編號、名稱、規格、連結）。
+ * dryRun：只回傳 { ok, blocked } 給畫面確認。
+ */
+function itemDelete_(payload, actor) {
+  const ids = (payload.ids || []).map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+  if (!ids.length) throw new AppError('BAD_REQUEST', '請先勾選系所物品');
+  if (ids.length > 500) throw new AppError('BAD_REQUEST', '一次最多刪除 500 件');
+  const sh = itemSheet_();
+  const all = readRows_(sh);
+  const byId = {};
+  all.forEach(function (r) { byId[r['物品ID']] = r; });
+  const missing = ids.filter(function (id) { return !byId[id]; });
+  if (missing.length) throw new AppError('VERSION_CONFLICT', missing.length + ' 件已經不在了，請重新整理');
+  const check = itemDeleteCheck(ids, {
+    loanDetails: readRows_(loanDetailSheet_()), results: readRows_(resultSheet_()),
+    cases: readRows_(caseSheet_()), tempLoans: readRows_(tempSheet_()),
+  });
+  const label = function (id) { return byId[id]['系所編號'] || id; };
+  check.blocked.forEach(function (b) { b.code = label(b.id); b.name = byId[b.id]['名稱']; });
+  if (payload.dryRun || !check.ok.length) return { ok: check.ok, blocked: check.blocked, deleted: [] };
+  const reason = String(payload.reason || '').trim().slice(0, 200);
+  if (!reason) throw new AppError('BAD_REQUEST', '請填刪除原因');
+
+  const props = PropertiesService.getScriptProperties();
+  const last = lastItemId(all.map(function (r) { return r['物品ID']; }).concat([props.getProperty('LAST_ITEM_ID') || '']));
+  if (last) props.setProperty('LAST_ITEM_ID', last);
+
+  const del = {};
+  check.ok.forEach(function (id) { del[id] = true; });
+  const photos = deleteRowsWhere_(photoSheet_(), function (p) { return p['類型'] === 'ITEM' && del[p['資產鍵']]; });
+  photos.forEach(function (p) { try { if (p['檔案ID']) DriveApp.getFileById(p['檔案ID']).setTrashed(true); } catch (e) { /* 檔案已不在 */ } });
+  check.ok.forEach(function (id) {
+    try { const f = assetPhotoFolder_('ITEM', id, false); if (f) f.setTrashed(true); } catch (e) { /* 沒有資料夾 */ }
+  });
+  const rows = deleteRowsWhere_(sh, function (r) { return del[r['物品ID']]; });
+  writeLogs_(actor, rows.map(function (r) {
+    return { action: '刪除系所物品', objectType: '系所物品', key: r['物品ID'],
+      before: { 系所編號: r['系所編號'], 名稱: r['名稱'], 規格: r['規格'], 保管品鍵: r['保管品鍵'], 資產編號: r['資產編號'], 經管人: r['經管人'] },
+      after: { 照片數: photos.filter(function (p) { return p['資產鍵'] === r['物品ID']; }).length } };
+  }), reason);
+  return { ok: check.ok, blocked: check.blocked, deleted: rows.map(function (r) { return r['系所編號'] || r['物品ID']; }) };
+}
+
 /** 從保管品建立多件。payload：{ key（保管品鍵）, count, prefix（選填，有填就一併編號） }。 */
 function itemFromCustody_(payload, actor) {
   const count = parseInt(payload.count, 10);

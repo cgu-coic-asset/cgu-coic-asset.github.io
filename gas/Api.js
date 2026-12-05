@@ -127,6 +127,7 @@ function actions_() {
     'item.fromCustody': { perm: 'asset.edit', write: true, handler: itemFromCustody_ },
     'item.fromFixed': { perm: 'asset.edit', write: true, handler: itemFromFixed_ },
     'item.number': { perm: 'asset.edit', write: true, handler: itemNumber_ },
+    'item.delete': { perm: 'asset.edit', write: true, handler: itemDelete_ },
     'unit.list': { perm: 'asset.view', handler: unitList_ },
     'unit.save': { perm: 'unit.manage', write: true, handler: unitSave_ },
     'photo.upload': { perm: 'photo.upload', write: true, handler: photoUpload_ },

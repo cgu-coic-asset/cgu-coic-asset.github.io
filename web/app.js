@@ -1855,7 +1855,7 @@ function drawAssetResults(type, data, ui) {
     (list.length > ui.shown ? '<div class="center" style="margin-top:8px"><button type="button" id="lMore">再顯示 ' +
       Math.min(LIST_PAGE, list.length - ui.shown) + ' 筆（還有 ' + (list.length - ui.shown) + '）</button></div>' : '') + '</div>' +
     (canEdit ? '<div class="batchbar" id="batchBar"' + (ui.selected.size ? '' : ' hidden') + '>' +
-      '<select id="bField" aria-label="要改的欄位">' + (type === 'ITEM' ? ['系所編號'] : type === 'FIXED' ? ['建立系所物品'] : []).concat(batchFields(type), ['名稱取代'])
+      '<select id="bField" aria-label="要改的欄位">' + (type === 'ITEM' ? ['系所編號'] : type === 'FIXED' ? ['建立系所物品'] : []).concat(batchFields(type), ['名稱取代'], type === 'ITEM' ? [ITEM_DELETE_FIELD] : [])
         .map((x) => '<option' + (x === ui.batchField ? ' selected' : '') + '>' + x + '</option>').join('') +
       '</select><span id="bValueBox" class="grow"></span><button class="primary" type="button" id="bGo">套用</button></div>' : '');
 
@@ -1880,6 +1880,10 @@ function drawAssetResults(type, data, ui) {
     if (ui.batchField === '名稱取代') {
       $('#bValueBox').innerHTML = '<input id="bFind" placeholder="找（例：周邊 統）" autocomplete="off">' +
         '<input id="bValue" placeholder="換成（例：周邊系統）" autocomplete="off">';
+      return;
+    }
+    if (ui.batchField === ITEM_DELETE_FIELD) {
+      $('#bValueBox').innerHTML = '<input id="bValue" value="建錯" placeholder="原因（例：建錯、重複建立）" autocomplete="off">';
       return;
     }
     if (ui.batchField === '系所編號' || ui.batchField === '建立系所物品') {
@@ -1938,6 +1942,11 @@ function drawAssetResults(type, data, ui) {
       renderAssetList(type, state.assets[type], ui);
       return;
     }
+    if (field === ITEM_DELETE_FIELD) {
+      await deleteItems([...ui.selected], value, data, ui);
+      ev.target.disabled = false;
+      return;
+    }
     if (field === '系所編號') {
       const keys = [...ui.selected];
       const already = keys.filter((k) => (data.rows.find((r) => r['物品ID'] === k) || {})['系所編號']).length;
@@ -1967,6 +1976,39 @@ function drawAssetResults(type, data, ui) {
       if (e.code === 'VERSION_CONFLICT') await loadAssets(type, true).catch(() => {});
     }
     renderAssetList(type, state.assets[type], ui);
+  };
+}
+
+const ITEM_DELETE_FIELD = '刪除（建錯的）';
+
+/** 勾選刪除系所物品：先問後端哪些能刪（沒有任何紀錄的），確認後再刪；有紀錄的跳過。 */
+async function deleteItems(ids, reason, data, ui) {
+  if (!reason.trim()) { toast('請填原因', true); return; }
+  let chk;
+  try { chk = await api('item.delete', { ids, dryRun: true }); } catch (e) { toast(e.message, true); return; }
+  const code = (id) => { const r = data.rows.find((x) => x['物品ID'] === id); return r ? (r['系所編號'] || id) + ' ' + r['名稱'] : id; };
+  const dlg = $('#dialog');
+  const form = $('#dialogForm');
+  form.innerHTML = '<h2>刪除系所物品</h2>' +
+    (chk.ok.length ? '<p>可以刪除 <strong>' + chk.ok.length + '</strong> 件（沒有借用、盤點、異常、臨時借用紀錄）。建檔照片一起刪除（雲端檔案移到垃圾桶）。刪掉的編號不會再發，<strong>已印的貼紙請撕掉</strong>。</p>' +
+      '<details><summary>要刪除的</summary><ul class="list">' + chk.ok.map((id) => '<li>' + esc(code(id)) + '</li>').join('') + '</ul></details>' :
+      '<p>勾選的物品都有紀錄，不能刪除。</p>') +
+    (chk.blocked.length ? '<p class="meta" style="margin-top:8px">跳過 ' + chk.blocked.length + ' 件（有紀錄的請改「開放借用：否」，或遺失、損壞走異常案件報廢）：</p><ul class="list">' +
+      chk.blocked.map((b) => '<li><div>' + esc((b.code || b.id) + ' ' + (b.name || '')) + '</div><div class="meta">' + esc(b.reasons.join('、')) + '</div></li>').join('') + '</ul>' : '') +
+    '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button>' +
+    (chk.ok.length ? '<button type="button" class="danger" id="idGo">刪除 ' + chk.ok.length + ' 件</button>' : '') + '</div>';
+  dlg.showModal();
+  if (!$('#idGo')) return;
+  $('#idGo').onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await api('item.delete', { ids: chk.ok, reason });
+      dlg.close();
+      toast('已刪除 ' + r.deleted.length + ' 件' + (r.blocked.length ? '，跳過 ' + r.blocked.length + ' 件' : ''));
+      r.ok.forEach((id) => ui.selected.delete(id));
+      await loadAssets('ITEM', true);
+      renderAssetList('ITEM', state.assets.ITEM, ui);
+    } catch (e) { ev.target.disabled = false; toast(e.message, true); }
   };
 }
 

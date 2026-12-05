@@ -37,9 +37,8 @@ function systemReset_(payload, actor) {
 
     // 物品 ID 接續舊的最大號
     const props = PropertiesService.getScriptProperties();
-    const ids = readRows_(itemSheet_()).map(function (r) { return r['物品ID']; }).concat([props.getProperty('LAST_ITEM_ID') || '']);
-    const last = nextItemId(ids);
-    props.setProperty('LAST_ITEM_ID', 'I' + ('000000' + (parseInt(last.slice(1), 10) - 1)).slice(-6));
+    const last = lastItemId(readRows_(itemSheet_()).map(function (r) { return r['物品ID']; }).concat([props.getProperty('LAST_ITEM_ID') || '']));
+    if (last) props.setProperty('LAST_ITEM_ID', last);
 
     clearMemo_();
     preview.forEach(function (p) {
