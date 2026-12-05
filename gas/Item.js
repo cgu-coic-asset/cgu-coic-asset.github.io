@@ -97,7 +97,8 @@ function buildItems_(defs, all, actor, nowText) {
   const fixedLinked = {};
   all.forEach(function (r) { if (r['資產編號'] && assetStatus(r) !== '報廢') fixedLinked[r['資產編號']] = r['系所編號'] || r['物品ID']; });
   const usedCodes = all.map(function (r) { return r['系所編號']; }).filter(Boolean);
-  const ids = all.map(function (r) { return r['物品ID']; });
+  // 資料重置過時接續舊的最大號（LAST_ITEM_ID），舊貼紙的 QR 不會指到新物品
+  const ids = all.map(function (r) { return r['物品ID']; }).concat([PropertiesService.getScriptProperties().getProperty('LAST_ITEM_ID') || '']);
   const linked = {};
   all.forEach(function (r) {
     if (r['保管品鍵'] && assetStatus(r) !== '報廢') linked[r['保管品鍵']] = (linked[r['保管品鍵']] || 0) + 1;

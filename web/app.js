@@ -66,7 +66,7 @@ class ApiError extends Error {
 }
 
 /** 只讀取的動作；其他動作（寫入）送出前清掉畫面快取。 */
-const READ_ACTIONS = new Set(['version', 'whoami', 'batch', 'clearance.data', 'case.get', 'case.file', 'renew.info', 'renew.file', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
+const READ_ACTIONS = new Set(['version', 'whoami', 'system.resetPreview', 'batch', 'clearance.data', 'case.get', 'case.file', 'renew.info', 'renew.file', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
   'asset.list', 'asset.get', 'photo.list', 'photo.get', 'fixed.records', 'managed.overview', 'selfcheck.data', 'loan.list', 'loan.get',
   'loan.reminders', 'loan.lookup', 'loan.find', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
   'system.status', 'system.alerts', 'handover.status', 'handover.preview', 'handover.download', 'import.current']);
@@ -6232,6 +6232,10 @@ async function viewSystem(view) {
     '<p>有 LOG 的年份：' + (d.logYears.map((y) => esc(y) + (d.archivedLogs.indexOf(y) !== -1 ? '（已封存）' : '')).join('、') || '無') + '</p>' +
     (toArchive.length ? '<div class="row"><button type="button" id="syArchive">封存 ' + toArchive.join('、') + ' 年</button></div>' : '') + '</div>' +
     '<div class="card"><h2>交接與重建</h2><div id="hoBox"><p class="muted">載入中…</p></div></div>' +
+    '<div class="card"><h2>資料重置（正式上線前）</h2><p class="meta muted">把測試期的資料全部清掉，重新匯入學校清冊、重新建檔。會清空固定資產、保管品、系所物品、照片、盤點、借用、異常案件、臨時借用、候補、續借、借用記錄表輸出；' +
+    '雲端的資產照片與借用、案件檔案移到垃圾桶（30 天內可救回，NAS 上的不會刪）。保留帳號、設定、保管單位、備份紀錄與操作紀錄。執行前自動備份，備份失敗就不動。' +
+    '重置後新建的系所物品 ID 接續舊號，<strong>舊貼紙要撕掉重印</strong>；各手機尚未上傳的盤點照片也請先送完或捨棄。</p>' +
+    '<div class="row"><button type="button" class="danger" id="syReset">資料重置…</button></div></div>' +
     '<div class="meta muted" id="syMsg"></div><a class="btn" href="#/">回首頁</a>';
   loadHandover();
 
@@ -6255,6 +6259,35 @@ async function viewSystem(view) {
     run(e.target, 'system.mask', { ids: d.mask.map((m) => m.id) }, (r) => '已遮蔽 ' + r.masked + ' 張' + (r.fixedRecords ? '（固定資產紀錄 ' + r.fixedRecords + ' 筆）' : ''));
   };
   if ($('#syArchive')) $('#syArchive').onclick = (e) => run(e.target, 'system.archiveLogs', {}, (r) => r.archived.length ? '已封存 ' + r.archived.join('、') + ' 年' : '沒有要封存的');
+  $('#syReset').onclick = async (e) => {
+    e.target.disabled = true;
+    let p;
+    try { p = await api('system.resetPreview'); } catch (err) { toast(err.message, true); e.target.disabled = false; return; }
+    e.target.disabled = false;
+    const dlg = $('#dialog');
+    const form = $('#dialogForm');
+    const total = p.sheets.reduce((n, x) => n + x.rows, 0);
+    form.innerHTML = '<h2>資料重置</h2>' + (total ? '<p>會清除以下資料（共 ' + total + ' 筆），先自動備份：</p><ul class="list">' +
+      p.sheets.map((x) => '<li class="row spread"><span>' + esc(x.book + '／' + x.sheet) + '</span><strong>' + x.rows + '</strong></li>').join('') + '</ul>' :
+      '<p>資料已經是空的；按下去只會繼續把剩下的雲端檔案移到垃圾桶。</p>') +
+      '<p class="meta" style="color:var(--bad)">清除後網站上看不到這些資料，只能從備份包還原。</p>' +
+      '<label for="rsConfirm">輸入「' + esc(p.confirmText) + '」確認</label><input id="rsConfirm" autocomplete="off">' +
+      '<div id="rsMsg" class="meta" style="margin-top:6px"></div>' +
+      '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button type="button" class="danger" id="rsGo">清除</button></div>';
+    dlg.showModal();
+    $('#rsGo').onclick = async (ev) => {
+      if ($('#rsConfirm').value.trim() !== p.confirmText) { toast('確認文字不符', true); return; }
+      ev.target.disabled = true;
+      $('#rsMsg').textContent = '備份並清除中，檔案多時要幾分鐘，請不要關閉…';
+      try {
+        const r = await api('system.reset', { confirm: p.confirmText });
+        state.assets = {};
+        dlg.close();
+        toast((r.backup ? '已備份 ' + r.backup + '，' : '') + '資料已清空，雲端檔案移到垃圾桶 ' + r.trashed + ' 個' + (r.more ? '；檔案還沒清完，請再按一次「資料重置」' : ''));
+        viewSystem(view);
+      } catch (err) { ev.target.disabled = false; $('#rsMsg').textContent = ''; toast(err.message, true); }
+    };
+  };
 }
 
 // ----- 交接精靈（M4-07） -----

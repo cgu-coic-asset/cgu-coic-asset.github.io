@@ -97,6 +97,8 @@ function actions_() {
     'system.status': { perm: 'system.manage', handler: systemStatus_ },
     'system.alerts': { perm: 'system.manage', handler: systemAlerts_ },
     'system.backup': { perm: 'system.manage', write: true, handler: systemBackup_ },
+    'system.resetPreview': { perm: 'system.manage', handler: resetPreview_ },
+    'system.reset': { perm: 'system.manage', write: true, handler: systemReset_ },
     'system.nasConfirm': { perm: 'system.manage', write: true, handler: systemNasConfirm_ },
     'system.cleanup': { perm: 'system.manage', write: true, handler: systemCleanup_ },
     'system.mask': { perm: 'system.manage', write: true, handler: systemMask_ },
