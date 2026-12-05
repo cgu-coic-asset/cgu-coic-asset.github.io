@@ -68,7 +68,7 @@ function compareItemCodes(a, b) {
 
 /**
  * 系所物品勾選刪除（建錯、建重複的）：只能刪沒有任何紀錄的——沒借過（含申請中、換件前的原申請物品）、
- * 沒有盤點結果、沒有異常案件、沒寫在臨時借用單上。建檔照片不算紀錄（一併刪除）。
+ * 沒有盤點結果、沒有異常案件、沒寫在臨時借用單上（作廢的臨時借用單不算）。建檔照片不算紀錄（一併刪除）。
  * refs：{ loanDetails, results, cases, tempLoans }（作業分頁的列）。回傳 { ok: [物品ID], blocked: [{ id, reasons }] }。
  */
 function itemDeleteCheck(ids, refs) {
@@ -87,6 +87,7 @@ function itemDeleteCheck(ids, refs) {
   (refs.results || []).forEach(function (r) { if (r['類型'] === 'ITEM' && want[r['資產鍵']]) add(r['資產鍵'], '有盤點結果'); });
   (refs.cases || []).forEach(function (c) { if (c['類型'] === 'ITEM' && want[c['資產鍵']]) add(c['資產鍵'], '有異常案件'); });
   (refs.tempLoans || []).forEach(function (t) {
+    if (t['狀態'] === '已作廢') return; // 作廢的臨時借用單沒有永久刪除，不擋（臨時借用本來就不改物品狀態）
     let list = t['物品'];
     if (typeof list === 'string') { try { list = JSON.parse(list || '[]'); } catch (e) { list = []; } }
     (list || []).forEach(function (it) { if (it['類型'] === 'ITEM' && want[it['鍵']]) add(it['鍵'], '在臨時借用單上'); });

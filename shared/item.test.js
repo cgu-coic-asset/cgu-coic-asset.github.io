@@ -43,7 +43,7 @@ test('系所物品刪除：有任何紀錄的跳過', () => {
     loanDetails: [{ '類型': 'ITEM', '資產鍵': 'I2' }, { '類型': 'ITEM', '資產鍵': 'X', '申請物品': 'I3' }, { '類型': 'FIXED', '資產鍵': 'I1' }],
     results: [{ '類型': 'ITEM', '資產鍵': 'I4' }],
     cases: [{ '類型': 'ITEM', '資產鍵': 'I4' }],
-    tempLoans: [{ '物品': JSON.stringify([{ '類型': 'ITEM', '鍵': 'I5' }, { '類型': '', '鍵': '' }]) }, { '物品': '壞掉的' }],
+    tempLoans: [{ '物品': JSON.stringify([{ '類型': 'ITEM', '鍵': 'I5' }, { '類型': '', '鍵': '' }]) }, { '物品': '壞掉的' }, { '狀態': '已作廢', '物品': JSON.stringify([{ '類型': 'ITEM', '鍵': 'I6' }]) }],
   });
   assert.deepStrictEqual(r.ok, ['I1', 'I6']);
   assert.deepStrictEqual(r.blocked, [
