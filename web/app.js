@@ -1173,7 +1173,7 @@ function viewScan(view) {
     '<div class="card"><div class="scanbox"><video id="scanVideo" playsinline muted autoplay></video><div class="scanframe"></div></div>' +
     '<p class="meta muted" id="scanMsg" style="margin:8px 0 0">' + t('正在開啟相機…') + '</p></div>' +
     '<div class="card"><h2>' + t('或輸入編號') + '</h2><form id="scanForm" class="row">' +
-    '<input id="scanInput" class="grow1" placeholder="' + esc(t('資產編號、保管品 QR碼、系所編號（CB-001）')) + '" autocomplete="off" autocapitalize="characters">' +
+    '<input id="scanInput" data-scan class="grow1" placeholder="' + esc(t('資產編號、保管品 QR碼、系所編號（CB-001）')) + '" autocomplete="off" autocapitalize="characters">' +
     '<button class="primary" type="submit">' + t('查詢') + '</button></form></div>';
   $('#scanForm').onsubmit = (ev) => { ev.preventDefault(); gotoQr($('#scanInput').value, true); };
   startScanner($('#scanVideo'), $('#scanMsg'));
@@ -1284,6 +1284,85 @@ async function startScanner(video, msg, onText) {
     setTimeout(tick, 150);
   };
   tick();
+}
+
+// ----- QR 掃描器（USB／藍牙，當鍵盤用）-----
+//
+// 掃描器把貼紙內容（網址）一個字一個字打進來再按 Enter，所以：
+// 1. 頁面上有 data-scan 的輸入格（連續掃描盤點、借還核對、掃描頁）：焦點不在文字欄時（按過按鈕、選單），打的字接回那一格，Enter 送出。
+// 2. 沒有 data-scan、焦點也不在文字欄：很快打完（每字間隔很短）再按 Enter 的當作掃描，直接開那件資產或那張單。
+// 3. 在搜尋格掃到 QR 網址：按 Enter 時換成編號（資產編號、保管品 QR碼、物品ID、單號），搜尋照常。
+// 輸入法要切成英文：注音開著時字會被組字吃掉，這裡沒辦法補救，只在掃描格提示。
+
+const SCAN_KEY_GAP_MS = 60;
+const QR_URL_RE = /^https?:\/\/\S*\?[FCIL]\S+$/i;
+
+function isTextField(el) {
+  if (!el) return false;
+  if (el.tagName === 'TEXTAREA' || el.isContentEditable) return true;
+  return el.tagName === 'INPUT' && ['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color'].indexOf(el.type) === -1;
+}
+
+function installScannerKeys() {
+  let buf = '';
+  let first = 0;
+  let last = 0;
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    const a = document.activeElement;
+    if (e.key === 'Enter' && isTextField(a) && !a.hasAttribute('data-scan') && QR_URL_RE.test(a.value.trim())) {
+      const p = parseQrText(a.value);
+      if (p) { a.value = p.key; a.dispatchEvent(new Event('input', { bubbles: true })); }
+      return;
+    }
+    if (isTextField(a) || $('#dialog').open) return;
+    if (e.key.length !== 1 && e.key !== 'Enter') return;
+    const target = Array.from(document.querySelectorAll('input[data-scan]')).find((x) => x.offsetParent !== null && !x.disabled);
+    if (target) {
+      e.preventDefault();
+      target.focus();
+      if (e.key !== 'Enter') target.value += e.key;
+      else if (target.form) target.form.requestSubmit();
+      return;
+    }
+    const now = Date.now();
+    if (e.key === 'Enter') {
+      const text = buf;
+      const fast = text.length >= 4 && now - last < 200 && (last - first) / (text.length - 1) < SCAN_KEY_GAP_MS;
+      buf = '';
+      if (fast && parseQrText(text)) { e.preventDefault(); gotoQr(text); }
+      return;
+    }
+    if (now - last > 200) { buf = ''; first = now; }
+    buf += e.key;
+    last = now;
+  }, true);
+}
+
+/** 掃描器輸入格（借還核對用）：id 前綴 prefix，Enter 送出；訊息顯示在下方。 */
+function scanField(prefix, placeholder, button) {
+  return '<form id="' + prefix + 'Hw" class="row" style="margin:6px 0"><input id="' + prefix + 'HwInput" data-scan class="grow1" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' +
+    esc(placeholder) + '"><button type="submit">' + esc(button) + '</button></form><p class="meta" id="' + prefix + 'HwMsg" style="margin:0 0 6px"></p>';
+}
+
+/** 接上 scanField：check(text) 回傳 { ok, msg }；成功、失敗有提示音，送出後清空、游標留在原格。 */
+function bindScanField(prefix, check) {
+  const form = $('#' + prefix + 'Hw');
+  if (!form) return;
+  const input = $('#' + prefix + 'HwInput');
+  input.addEventListener('compositionstart', () => { $('#' + prefix + 'HwMsg').innerHTML = '<span style="color:var(--bad)">✖ 注音輸入法開著：請切成英文再掃</span>'; });
+  form.onsubmit = (ev) => {
+    ev.preventDefault();
+    const text = input.value.trim();
+    input.value = '';
+    if (!text) return;
+    const r = check(text);
+    beep(r.ok);
+    const msg = $('#' + prefix + 'HwMsg');
+    if (msg) msg.innerHTML = r.ok ? '<span style="color:var(--ok)">' + esc(r.msg) + '</span>' : '<span style="color:var(--bad)">✖ ' + esc(r.msg) + '</span>';
+    const again = $('#' + prefix + 'HwInput');
+    if (again) again.focus();
+  };
 }
 
 function fmtDate(v) {
@@ -2724,7 +2803,7 @@ async function viewBatchScan(view, params) {
   const renderCam = () => {
     $('#bsBody').innerHTML = '<div class="card"><div class="scanbox"><video id="scanVideo" playsinline muted autoplay></video><div class="scanframe"></div></div>' +
       '<p class="meta muted" id="scanMsg" style="margin:8px 0 0">正在開啟相機…</p></div>' +
-      '<div class="card"><form id="scanForm" class="row"><input id="scanInput" class="grow1" placeholder="或輸入編號" autocomplete="off" autocapitalize="characters">' +
+      '<div class="card"><form id="scanForm" class="row"><input id="scanInput" data-scan class="grow1" placeholder="或輸入編號" autocomplete="off" autocapitalize="characters">' +
       '<button class="primary" type="submit">盤點</button></form></div>';
     $('#scanForm').onsubmit = (ev) => { ev.preventDefault(); open($('#scanInput').value, true); };
     startScanner($('#scanVideo'), $('#scanMsg'), onScan);
@@ -2804,7 +2883,7 @@ async function viewBatchScan(view, params) {
     const anyPhoto = type === 'FIXED' || invPhotoOn();
     const results = INVENTORY_RESULTS[type].filter((r) => r !== '數量不符');
     $('#bsBody').innerHTML = '<div class="card"><form id="hwForm"><label for="hwInput">掃描器輸入（游標要在這一格）</label>' +
-      '<input id="hwInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="掃貼紙…" style="font-size:1.2em">' +
+      '<input id="hwInput" data-scan autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="掃貼紙…" style="font-size:1.2em">' +
       '<p class="meta" id="hwMsg" style="margin:8px 0 0"></p></form>' +
       '<label for="hwResult">接下來掃到的結果</label><select id="hwResult">' + results.map((r) => '<option>' + r + '</option>').join('') + '</select>' +
       '<p class="meta muted" style="margin:8px 0 0">' + (type === 'FIXED' ? '掃到記為「已勾選・待補照片」，補齊三張照片才算已盤：之後到批次頁「到電腦補照片」或逐件補。'
@@ -2818,21 +2897,6 @@ async function viewBatchScan(view, params) {
     input.addEventListener('focus', () => { if (/游標離開/.test($('#hwMsg').textContent)) $('#hwMsg').textContent = ''; });
     input.focus();
   };
-  // 掃描器模式：焦點不在文字欄時（按過按鈕、捲動過）掃描器打的字也接回掃描格，Enter 不會誤按到按鈕
-  const onKey = (e) => {
-    if (seq !== state.viewSeq) { document.removeEventListener('keydown', onKey, true); return; }
-    if (mode !== 'hw' || $('#dialog').open || e.ctrlKey || e.metaKey || e.altKey) return;
-    const a = document.activeElement;
-    if (a && (a.id === 'hwInput' || (a.matches('input, textarea') && a.type !== 'checkbox' && a.type !== 'radio'))) return;
-    if (e.key.length !== 1 && e.key !== 'Enter') return;
-    const input = $('#hwInput');
-    if (!input) return;
-    e.preventDefault();
-    input.focus();
-    if (e.key === 'Enter') $('#hwForm').requestSubmit();
-    else input.value += e.key;
-  };
-  document.addEventListener('keydown', onKey, true);
 
   const setMode = (m) => {
     mode = m;
@@ -3887,11 +3951,18 @@ function renderTempEdit(view, loan, enabled) {
         if (assetStatus(r) === '報廢') return;
         const code = t === 'ITEM' ? (r['系所編號'] || r['物品ID']) : t === 'FIXED' ? r['資產編號'] : (r['材料編號'] || '');
         const spec = r['規格'] || r['廠牌規格'] || '';
-        pool.push({ t, r, code, name: assetName(t, r) || '', spec, text: [code, assetName(t, r), spec, r['系所編號'], r['物品ID'], r['保管人姓名']].join(' ').toLowerCase() });
+        pool.push({ t, r, code, name: assetName(t, r) || '', spec, text: [code, assetName(t, r), spec, r['系所編號'], r['物品ID'], r['QR碼'], r['保管人姓名']].join(' ').toLowerCase() });
       }));
       return pool;
     };
     let timer;
+    let pickOnEnter = false;
+    $('#tFind').onkeydown = (ev) => {
+      if (ev.key !== 'Enter') return;
+      ev.preventDefault();
+      pickOnEnter = true;
+      $('#tFind').dispatchEvent(new Event('input'));
+    };
     $('#tFind').onfocus = () => { load().then(() => { if (!$('#tFind').value) $('#tFound').innerHTML = ''; }); };
     $('#tFind').oninput = () => {
       clearTimeout(timer);
@@ -3903,6 +3974,9 @@ function renderTempEdit(view, loan, enabled) {
         $('#tFound').innerHTML = hits.map((p, k) => '<li><button type="button" class="small" data-hit="' + k + '">帶入</button> <span class="code">' + esc(p.code) + '</span> ' +
           esc(p.name) + (p.spec ? ' <span class="meta">' + esc(p.spec) + '</span>' : '') + ' <span class="chip">' + esc(ASSET_TYPES[p.t].label) + '</span></li>').join('') ||
           '<li class="muted">找不到，請直接在下方打字</li>';
+        // 掃描器掃貼紙（或打完整編號按 Enter）只找到一件：直接帶入
+        const auto = pickOnEnter && hits.length === 1;
+        pickOnEnter = false;
         $('#tFound').querySelectorAll('[data-hit]').forEach((b) => {
           b.onclick = () => {
             const p = hits[+b.dataset.hit];
@@ -3915,6 +3989,7 @@ function renderTempEdit(view, loan, enabled) {
             toast('已帶入 ' + (p.code || p.name));
           };
         });
+        if (auto) { $('#tFound').querySelector('[data-hit]').click(); beep(true); $('#tFind').focus(); }
       }, 200);
     };
   }
@@ -5267,6 +5342,7 @@ function renderLoanBody(view, data) {
     const returnCard = outs.length ? '<div class="card"><div class="row spread"><h2 style="margin:0">歸還（尚未歸還 ' + outs.length + ' 件）</h2>' +
       '<button type="button" class="primary" id="rtScan">📷 掃 QR 核對</button></div>' +
       '<p class="meta muted">掃要歸還的物品（掃到不在這張單的會被擋）或勾選，每件拍 ' + RETURN_MIN_PHOTOS + ' 張、選狀況。可分批歸還；損壞、缺件會自動登記異常案件。</p>' +
+      scanField('rt', '掃描器掃貼紙，或輸入系所編號後按 Enter', '核對') +
       '<ul class="list" id="rtLines"></ul><input type="file" id="rtFile" accept="image/*" hidden>' +
       '<div id="rtErr" class="meta" style="color:var(--bad);margin-top:6px"></div>' +
       '<div class="row" style="justify-content:flex-end;margin-top:8px"><button type="button" class="primary" id="rtGo">歸還勾選的物品</button></div></div>' : '';
@@ -5308,6 +5384,7 @@ function renderLoanBody(view, data) {
 
   view.innerHTML = head + '<div class="card"><div class="row spread"><h2 style="margin:0">借出核對</h2><button type="button" class="primary" id="coScan">📷 掃 QR 核對</button></div>' +
     '<p class="meta muted">每件：掃貼紙 QR（或勾「已核對」）、拍 ' + CHECKOUT_MIN_PHOTOS + ' 張借出照片。可換成同款的其他件，或設為不借。勾選簽核並上傳簽好的申請單 L01 後按「借出」，接著印借用證明 L05 請借用人簽收。</p>' +
+    scanField('co', '掃描器掃貼紙，或輸入系所編號後按 Enter', '核對') +
     '<ul class="list" id="coLines"></ul><input type="file" id="coFile" accept="image/*" hidden>' +
     '<h3 class="sec">簽核（借用申請單 L01）</h3>' +
     (l['身分'] === LOAN_IDENTITY_STAFF ? '<div class="meta">教職員借用：指導教授不適用</div>' : '<label class="radio"><input type="checkbox" id="coAdv"> 指導教授已簽</label>') +
@@ -5375,17 +5452,11 @@ function renderLoanBody(view, data) {
       msg.innerHTML = '<span style="color:var(--bad)">✖ ' + esc(e.message) + '</span>';
     }
   };
-  // 掃 QR：符合某筆目前選的物品→已核對；符合某筆的候選→換成那件並核對
-  $('#coScan').onclick = () => {
-    const dlg = $('#dialog');
-    const form = $('#dialogForm');
-    form.innerHTML = '<h2>掃 QR 核對</h2><div class="scanbox"><video id="coVideo" playsinline muted autoplay></video><div class="scanframe"></div></div>' +
-      '<p class="meta" id="coMsg">正在開啟相機…</p><div class="row" style="justify-content:flex-end"><button value="cancel">完成</button></div>';
-    dlg.showModal();
-    dlg.addEventListener('close', () => { stopScanner(); drawLines(); }, { once: true });
-    startScanner($('#coVideo'), $('#coMsg'), (text) => {
-      const p = parseQrText(text);
-      if (!p || p.type !== 'ITEM') { $('#coMsg').textContent = '不是系所物品的貼紙'; return true; }
+  // 掃 QR（相機或掃描器）：符合某筆目前選的物品→已核對；符合某筆的候選→換成那件並核對。回傳 { ok, msg }。
+  const coCheck = (text) => {
+    const p = parseQrText(text);
+    if (!p || p.type !== 'ITEM') return { ok: false, msg: '不是系所物品的貼紙' };
+    {
       const k = p.key;
       const match = (id2, code) => id2 === k || (code && code === k);
       let line = lines.find((ln) => ln.itemId && (match(ln.itemId, codeOf(ln))));
@@ -5397,12 +5468,26 @@ function renderLoanBody(view, data) {
           line.photos = line.d.photos.filter((ph) => ph.purpose === '借出' && ph.key === line.itemId).map((ph) => ph.id);
         }
       }
-      if (!line) { $('#coMsg').textContent = k + ' 不在這張借用單，也不是可換的同款物品'; return true; }
+      if (!line) return { ok: false, msg: k + ' 不在這張借用單，也不是可換的同款物品' };
       line.verified = true;
-      $('#coMsg').textContent = '✔ ' + codeOf(line) + ' 已核對（' + lines.filter((ln) => ln.itemId && ln.verified).length + '／' + lines.filter((ln) => ln.itemId).length + '）';
+      return { ok: true, msg: '✔ ' + codeOf(line) + ' 已核對（' + lines.filter((ln) => ln.itemId && ln.verified).length + '／' + lines.filter((ln) => ln.itemId).length + '）' };
+    }
+  };
+  $('#coScan').onclick = () => {
+    const dlg = $('#dialog');
+    const form = $('#dialogForm');
+    form.innerHTML = '<h2>掃 QR 核對</h2><div class="scanbox"><video id="coVideo" playsinline muted autoplay></video><div class="scanframe"></div></div>' +
+      '<p class="meta" id="coMsg">正在開啟相機…</p><div class="row" style="justify-content:flex-end"><button value="cancel">完成</button></div>';
+    dlg.showModal();
+    dlg.addEventListener('close', () => { stopScanner(); drawLines(); }, { once: true });
+    startScanner($('#coVideo'), $('#coMsg'), (text) => {
+      const r = coCheck(text);
+      $('#coMsg').textContent = r.msg;
+      if (!r.ok && navigator.vibrate) navigator.vibrate([60, 60, 60]);
       return true;
     });
   };
+  bindScanField('co', (text) => { const r = coCheck(text); drawLines(); return r; });
   let scanCount = String(l['簽核單'] || '').split(',').filter(Boolean).length;
   const showScans = () => { $('#coScanCount').textContent = scanCount ? '已上傳 ' + scanCount + ' 個檔案' : '還沒上傳'; };
   showScans();
@@ -5487,6 +5572,14 @@ function bindReturn(view, data, outs) {
       draw();
     } catch (e) { msg.innerHTML = '<span style="color:var(--bad)">✖ ' + esc(e.message) + '</span>'; }
   };
+  // 掃 QR（相機或掃描器）核對歸還：不在這張單借出中的擋下。回傳 { ok, msg }。
+  const rtCheck = (text) => {
+    const p = parseQrText(text);
+    const ln = p && p.type === 'ITEM' && lines.find((x) => x.d['資產鍵'] === p.key || code(x.d) === p.key);
+    if (!ln) return { ok: false, msg: (p ? p.key : String(text).slice(0, 40)) + ' 不在這張借用單的借出中物品（還錯件）' };
+    ln.on = true; ln.verified = true;
+    return { ok: true, msg: '✔ ' + code(ln.d) + ' 已核對（本次 ' + lines.filter((x) => x.on).length + ' 件）' };
+  };
   $('#rtScan').onclick = () => {
     const dlg = $('#dialog');
     const form = $('#dialogForm');
@@ -5495,18 +5588,13 @@ function bindReturn(view, data, outs) {
     dlg.showModal();
     dlg.addEventListener('close', () => { stopScanner(); draw(); }, { once: true });
     startScanner($('#rtVideo'), $('#rtMsg'), (text) => {
-      const p = parseQrText(text);
-      const ln = p && p.type === 'ITEM' && lines.find((x) => x.d['資產鍵'] === p.key || code(x.d) === p.key);
-      if (!ln) {
-        $('#rtMsg').innerHTML = '<span style="color:var(--bad)">✖ ' + esc(p ? p.key : text.slice(0, 40)) + ' 不在這張借用單的借出中物品（還錯件）</span>';
-        if (navigator.vibrate) navigator.vibrate([60, 60, 60]);
-        return true;
-      }
-      ln.on = true; ln.verified = true;
-      $('#rtMsg').textContent = '✔ ' + code(ln.d) + ' 已核對（本次 ' + lines.filter((x) => x.on).length + ' 件）';
+      const r = rtCheck(text);
+      $('#rtMsg').innerHTML = r.ok ? esc(r.msg) : '<span style="color:var(--bad)">✖ ' + esc(r.msg) + '</span>';
+      if (!r.ok && navigator.vibrate) navigator.vibrate([60, 60, 60]);
       return true;
     });
   };
+  bindScanField('rt', (text) => { const r = rtCheck(text); draw(); return r; });
   $('#rtGo').onclick = async (ev) => {
     const picked = lines.filter((x) => x.on);
     const payload = picked.map((x) => ({ detailId: x.d['明細編號'], verified: x.verified, photoIds: x.photos, photoCount: x.photos.length, condition: x.condition, note: x.note }));
@@ -6140,6 +6228,7 @@ function more(n) {
     return;
   }
   routeFromQr();
+  installScannerKeys();
   restoreToken();
   renderWho();
   initGoogle();
