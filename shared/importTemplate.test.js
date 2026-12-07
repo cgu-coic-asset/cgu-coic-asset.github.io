@@ -112,6 +112,17 @@ test('保管品：數量為 0、同人同材料重複、沒有姓名', () => {
   assert.strictEqual(r.records.length, 1);
 });
 
+test('保管品：同人同材料在不同部門，部門排後面的鍵加上部門', () => {
+  const r = parseImportRows('CUSTODY', [
+    { 部門代號: 'D100', 保管人代號: 'D000000256', 保管人姓名: '王小明', 材料編號: 'WIREX257', 品名規格: '電纜輪座', 帳面數量: 7 },
+    { 部門代號: 'D000', 保管人代號: 'D000000256', 保管人姓名: '王小明', 材料編號: 'WIREX257', 品名規格: '電纜輪座', 帳面數量: 5 },
+    { 部門代號: 'D000', 保管人代號: 'D000000256', 保管人姓名: '王小明', 材料編號: 'CMPPEE3-0A', 品名規格: '顯示卡', 帳面數量: 1 },
+  ]);
+  assert.deepStrictEqual(errors(r), []);
+  assert.deepStrictEqual(r.records.map((x) => x['保管品鍵']), ['D000000256-WIREX257@D100', 'D000000256-WIREX257', 'D000000256-CMPPEE3-0A']);
+  assert.deepStrictEqual(warnings(r).map((i) => [i.row, i.field]), [[2, '保管品鍵']]);
+});
+
 test('同一保管人代號姓名不一致時提醒', () => {
   const r = parseImportRows('CUSTODY', [
     { 部門代號: 'D000', 保管人: 'D000019097 楊智淵', 材料編號: 'A1', 品名規格: 'x', 帳面數量: 1 },

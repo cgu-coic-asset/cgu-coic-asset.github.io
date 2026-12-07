@@ -115,9 +115,13 @@ function cleanText_(value) {
   return String(value).replace(/　/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-/** 保管品鍵＝保管人代號-材料編號（QR 網址 ?C 後面接這個）。 */
-function custodyKey(custodianCode, materialCode) {
-  return custodianCode + '-' + materialCode;
+/**
+ * 保管品鍵＝保管人代號-材料編號（貼紙 QR 用 6 位數 QR碼，不用這個）。
+ * 同一保管人、同一材料出現在不同部門時，部門代號排第一的用原本的鍵，其他部門的加上「@部門代號」（例 D000000256-WIREX257@D100）。
+ * 材料編號本身可能有「-」，所以部門用「@」分開。
+ */
+function custodyKey(custodianCode, materialCode, dept) {
+  return custodianCode + '-' + materialCode + (dept ? '@' + dept : '');
 }
 
 /**
@@ -223,7 +227,8 @@ function parseImportRows(type, rows, options) {
       rec['保管品鍵'] = rec['保管人代號'] && rec['材料編號'] ? custodyKey(rec['保管人代號'], rec['材料編號']) : '';
     }
 
-    const key = type === 'FIXED' ? rec['資產編號'] + '#' + rec['增值次數'] : rec['保管品鍵'];
+    // 保管品：同人同材料可能分在不同部門，鍵要等全部讀完再決定（見下方）；同部門重複才是錯誤
+    const key = type === 'FIXED' ? rec['資產編號'] + '#' + rec['增值次數'] : rec['保管品鍵'] && rec['保管品鍵'] + '#' + rec['部門代號'];
     if (key && !/^#|#$/.test(key)) {
       if (seenKeys[key]) {
         add(template.keyField, 'error', (type === 'FIXED' ? '資產編號＋增值次數' : '保管人＋材料編號') + '與第 ' + seenKeys[key] + ' 列重複');
@@ -245,6 +250,24 @@ function parseImportRows(type, rows, options) {
     Array.prototype.push.apply(issues, rowIssues);
     if (!rowIssues.some(function (i) { return i.level === 'error'; })) records.push(rec);
   });
+
+  if (type === 'CUSTODY') {
+    const depts = {};
+    records.forEach(function (r) {
+      const k = r['保管品鍵'];
+      if (!k) return;
+      (depts[k] = depts[k] || []).push(r['部門代號']);
+    });
+    records.forEach(function (r) {
+      const list = (depts[r['保管品鍵']] || []).slice().sort();
+      if (list.length < 2 || r['部門代號'] === list[0]) return;
+      issues.push({ row: r._row, field: '保管品鍵', level: 'warning',
+        message: '同一保管人＋材料也在 ' + list[0] + '，這筆（' + r['部門代號'] + '）的保管品鍵加上部門：' +
+          custodyKey(r['保管人代號'], r['材料編號'], r['部門代號']) });
+      r['保管品鍵'] = custodyKey(r['保管人代號'], r['材料編號'], r['部門代號']);
+    });
+    issues.sort(function (a, b) { return a.row - b.row; });
+  }
 
   return { records: records, fields: fields, issues: issues, unknownColumns: mapping.unknown };
 }
