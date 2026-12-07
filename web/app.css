@@ -497,12 +497,13 @@ body.has-tabbar .queuebadge { bottom: calc(var(--tabbar-h) + 64px + env(safe-are
 .fl-logo img { width: 13mm; display: block; margin: 0 auto; }
 .fl-logo b { display: block; font-weight: normal; font-size: 2.7mm; margin-top: .6mm; }
 .fl-date { position: absolute; left: 1.5mm; bottom: 1.5mm; width: 14mm; text-align: center; font-size: 2mm; }
-.fl-text { position: absolute; left: 16.5mm; top: 1.8mm; right: 33.2mm; bottom: 1.8mm; font-size: 3mm; }
+.fl-text { position: absolute; left: 16.5mm; top: 1.8mm; right: 31.4mm; bottom: 1.8mm; font-size: 3mm; }
 .fl-text p { margin: 0; display: flex; }
 .fl-text p.fl-head { display: table; white-space: nowrap; }
 .fl-text p span:first-child { flex: none; white-space: nowrap; }
 .fl-text p span:last-child { overflow-wrap: anywhere; }
-.fl-qr { position: absolute; right: 1.6mm; top: 1.9mm; width: 30mm; height: 30mm; }
+/* QR 26 mm：四周留約 3.9 mm（約 5 格模組）當靜區，貼在深色物品上也好掃，送紙偏一點也不會貼邊 */
+.fl-qr { position: absolute; right: 3.9mm; top: 3.9mm; width: 26mm; height: 26mm; }
 .fl-qr svg { width: 100%; height: 100%; display: block; }
 @media print {
   .fl-wrap { overflow: visible; }
