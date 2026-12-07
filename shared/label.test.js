@@ -117,6 +117,11 @@ test('合併貼紙：照學校貼紙的欄位，名稱用原始名稱', () => {
   assert.deepStrictEqual(d.lines, [['驗收取得日', '2026年06月12日'], ['取得價值', '440,000'], ['資產名稱', '教學影音系統']]);
 });
 
+test('合併貼紙：有貼紙名稱時印貼紙名稱', () => {
+  const d = fixedLabelData(BASE, { 資產編號: 'H531360500', 資產名稱: '木製電腦桌貼美耐板 桌板尺寸180cmX70cm一', 貼紙名稱: '木製電腦桌貼美耐板' });
+  assert.deepStrictEqual(d.lines[2], ['資產名稱', '木製電腦桌貼美耐板']);
+});
+
 test('合併貼紙：研究計劃編號有才印；有獎補助編號時連優先序號一起印', () => {
   const keys = (row) => fixedLabelData(BASE, row).lines.map((l) => l[0]);
   assert.deepStrictEqual(keys({ 資產編號: 'X', 研究計劃編號: 'EZRPD1N0121' }).slice(3), ['研究計劃編號']);

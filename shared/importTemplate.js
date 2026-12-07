@@ -29,6 +29,7 @@ var IMPORT_TEMPLATES = {
       { name: '請購案號', kind: 'code', example: 'Q40AA00001', note: '與產品序號是不同欄位；沒有產品序號的資產，畫面上以請購案號代替' },
       { name: '獎補助編號', kind: 'text', example: '', note: '學校貼紙上的寫法（例 109年度教育部獎補助）；財產目錄的寫法不同，不用' },
       { name: '優先序號', kind: 'text', example: '', note: '學校貼紙才有（有獎補助編號的資產）' },
+      { name: '貼紙名稱', kind: 'text', example: '', note: '學校貼紙上的資產名稱和財產目錄不同時才填，合併貼紙優先印它' },
     ],
   },
   CUSTODY: {

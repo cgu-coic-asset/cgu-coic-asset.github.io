@@ -4,7 +4,7 @@
 支援：
 - 固定資產「財產目錄（使用部門）」
 - 保管品「個人保管工具明細表」（可一次給多個部門的 PDF，合併成一個檔）
-- 學校「固定資產貼紙」PDF：和財產目錄一起給，補上取得價值、獎補助編號、優先序號
+- 學校「固定資產貼紙」PDF：和財產目錄一起給，補上取得價值、獎補助編號、優先序號、貼紙名稱
   （合併貼紙要印；只給貼紙不行，貼紙沒有保管人等必要欄位）
 
 用法：
@@ -29,8 +29,27 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-# PDF 內嵌字型的造字區字元（看不到也印不出來），一律去掉
+# PDF 內嵌字型（DFBK-W5-FPG，台塑版華康字型）的造字區字元。已知的是尺寸後面的上標字母，換成一般字母；
+# 其他看不到也印不出來，去掉並列出來（字形看 PDF 放大後判讀，新的造字照樣加進來）
 PRIVATE_USE = re.compile('[\ue000-\uf8ff]')
+FPG_EUDC = {
+    '\ue5be': 'T',  # 上標 t：厚，例 0.8mmT
+    '\ue5c2': 'L',  # 上標 ℓ：長，例 150cmL
+    '\ue5c3': 'W',  # 上標 W：寬，例 200cmW x 120cmH
+    '\ue5c4': 'H',  # 上標 h：高
+    '\ue5c5': 'Ø',  # 上標 ø：直徑（圓桌），例 90cmØ x 74cmH
+}
+UNKNOWN_EUDC = {}
+
+
+def fix_eudc(text):
+    for k, v in FPG_EUDC.items():
+        text = text.replace(k, v)
+    for ch in PRIVATE_USE.findall(text):
+        UNKNOWN_EUDC.setdefault('U+%04X' % ord(ch), text)
+    return PRIVATE_USE.sub('', text)
+
+
 WORD_RE = re.compile(
     r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="[\d.]+" yMax="[\d.]+">([^<]*)</word>')
 
@@ -43,7 +62,7 @@ def read_pages(pdf):
                          capture_output=True, text=True).stdout
     pages = []
     for chunk in out.split('<page ')[1:]:
-        words = sorted((float(y), float(x), PRIVATE_USE.sub('', html.unescape(t)))
+        words = sorted((float(y), float(x), fix_eudc(html.unescape(t)))
                        for x, y, t in WORD_RE.findall(chunk))
         lines = []
         for y, x, t in words:
@@ -189,7 +208,7 @@ def parse_sticker(pages):
 
 
 # 以貼紙為準的欄位；沒給貼紙時不放進 Excel，匯入才不會把系統裡已有的值清空或蓋成財產目錄的寫法
-STICKER_ONLY = ('取得價值', '獎補助編號', '優先序號')
+STICKER_ONLY = ('取得價值', '獎補助編號', '優先序號', '貼紙名稱')
 
 
 def merge_sticker(rows, stickers):
@@ -202,8 +221,13 @@ def merge_sticker(rows, stickers):
         if r is None:
             notes.append(f'貼紙 {code} 在財產目錄找不到，略過')
             continue
-        for k in STICKER_ONLY:
+        for k in ('取得價值', '獎補助編號', '優先序號'):
             r[k] = s.get(k, '')
+        # 名稱只差空白（跨行接起來的位置不同、造字被去掉）不算不同
+        same = re.sub(r'\s', '', s.get('資產名稱', '')) == re.sub(r'\s', '', r.get('資產名稱', ''))
+        r['貼紙名稱'] = '' if same else s.get('資產名稱', '')
+        if not same:
+            notes.append(f'{code} 名稱不同：財產目錄「{r["資產名稱"]}」、貼紙「{s.get("資產名稱", "")}」（合併貼紙印貼紙的）')
         if s.get('研究計劃編號') and not r.get('研究計劃編號'):
             r['研究計劃編號'] = s['研究計劃編號']
         if s.get('驗收取得日') and r.get('驗收取得日') and s['驗收取得日'] != r['驗收取得日']:
@@ -318,7 +342,7 @@ def main():
                 print('注意：' + n)
         else:
             cols = [c for c in cols if c not in STICKER_ONLY]
-            print('沒有給固定資產貼紙 PDF：取得價值、獎補助編號、優先序號不匯入（系統裡已有的值不變）')
+            print('沒有給固定資產貼紙 PDF：取得價值、獎補助編號、優先序號、貼紙名稱不匯入（系統裡已有的值不變）')
     wb = Workbook()
     ws = wb.active
     ws.title = template['label']
@@ -345,6 +369,8 @@ def main():
             vals = [v for v in vals if v]
         if vals:
             print(f'注意：範本沒有的「{name}」有 {len(vals)} 筆有值，例：{vals[:3]}')
+    for code, sample in UNKNOWN_EUDC.items():
+        print(f'注意：不認得的造字 {code} 已去掉，例：{sample}（判讀後加進 FPG_EUDC）')
     if kind == 'FIXED':
         depts = {}
         for r in rows:
