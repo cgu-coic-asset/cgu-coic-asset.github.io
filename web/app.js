@@ -379,12 +379,15 @@ const routes = [
   { re: /^#\/mine$/, view: viewMine, perm: 'self.view' },
   { re: /^#\/import$/, view: viewImport, perm: 'asset.import' },
   { re: /^#\/assets$/, view: viewAssets, perm: 'asset.view' },
+  { re: /^#\/fixedlabels$/, view: viewFixedLabels, perm: 'asset.view' },
   { re: /^#\/units$/, view: viewUnits, perm: 'asset.view' },
   { re: /^#\/more$/, view: viewMore },
 ];
 
 function render() {
   stopScanner();
+  const lblPage = document.getElementById('fixedLabelPage');
+  if (lblPage) lblPage.remove();
   // 每次換頁加一；非同步載入完成時若已換到別頁（例：連續掃好幾張貼紙），舊的結果不畫，避免蓋掉新的頁面
   state.viewSeq = (state.viewSeq || 0) + 1;
   watchLoading(state.viewSeq);
@@ -1929,7 +1932,8 @@ function drawAssetResults(type, data, ui) {
   $('#lResult').innerHTML = '<div class="row spread meta" style="margin:4px 2px 8px"><span>共 ' + list.length + ' 筆' +
     (canEdit ? '，已勾選 <strong id="selCount">' + ui.selected.size + '</strong> 筆' : '') + '</span>' +
     '<span class="row">' + (canEdit ? '<button type="button" id="selAll">全選篩選結果</button><button type="button" id="selNone">清除勾選</button>' : '') +
-    '<button type="button" id="lLabels" title="勾選的；沒勾選就是目前篩選結果">匯出貼紙 Excel</button></span>' +
+    '<button type="button" id="lLabels" title="勾選的；沒勾選就是目前篩選結果">匯出貼紙 Excel</button>' +
+    (type === 'FIXED' ? '<button type="button" id="lFixedLabels" title="學校貼紙內容＋QR，A4 標籤紙；勾選的，沒勾選就是目前篩選結果">列印合併貼紙</button>' : '') + '</span>' +
     '</div><div class="card"><ul class="list">' + (items || '<li class="muted">沒有符合的資料</li>') + '</ul>' +
     (list.length > ui.shown ? '<div class="center" style="margin-top:8px"><button type="button" id="lMore">再顯示 ' +
       Math.min(LIST_PAGE, list.length - ui.shown) + ' 筆（還有 ' + (list.length - ui.shown) + '）</button></div>' : '') + '</div>' +
@@ -1939,9 +1943,11 @@ function drawAssetResults(type, data, ui) {
       '</select><span id="bValueBox" class="grow"></span><button class="primary" type="button" id="bGo">套用</button></div>' : '');
 
   if ($('#lMore')) $('#lMore').onclick = () => { ui.shown += LIST_PAGE; drawAssetResults(type, data, ui); };
-  $('#lLabels').onclick = () => exportLabels(type, data, ui.selected.size
+  const chosen = () => (ui.selected.size
     ? list.concat(data.rows).filter((r, i, a) => ui.selected.has(importRowKey(type, r)) && a.indexOf(r) === i)
     : list);
+  $('#lLabels').onclick = () => exportLabels(type, data, chosen());
+  if ($('#lFixedLabels')) $('#lFixedLabels').onclick = () => { state.fixedLabelRows = chosen(); location.hash = '#/fixedlabels'; };
   if (!canEdit) return;
   const versions = {};
   data.rows.forEach((r) => { versions[importRowKey(type, r)] = r['版本']; });
@@ -5823,6 +5829,88 @@ async function exportLabels(type, data, rows) {
   XLSX.writeFile(wb, '貼紙_' + ASSET_TYPES[type].label + '_' + ymd + '_' + rows.length + '筆.xlsx', { bookSST: true, cellStyles: true });
   const noCode = type === 'ITEM' ? rows.filter((r) => !r['系所編號']).length : 0;
   toast('已匯出 ' + rows.length + ' 筆' + (noCode ? '（其中 ' + noCode + ' 筆還沒有系所編號）' : ''), noCode > 0);
+}
+
+// ----- 固定資產合併貼紙 -----
+
+/** 學校貼紙左上角的校名與 logo（logo 取自學校貼紙 PDF）。 */
+const FIXED_LABEL_SCHOOL = '長庚大學';
+const FIXED_LABEL_LOGO = 'cgu-logo.png';
+
+/**
+ * 固定資產合併貼紙：照學校固定資產貼紙的內容，右邊加本系統 QR（3×3 cm），
+ * 印在 A4 標籤紙（99.1×33.8 mm，2 欄 8 列）。要印的資產由資產清單「列印合併貼紙」帶進來。
+ * 列印時頁面邊界設為 0（只在這一頁，換頁就拿掉），版面全部以 mm 定位。
+ */
+async function viewFixedLabels(view) {
+  const items = fixedLabelAssets(state.fixedLabelRows || []);
+  if (!items.length) {
+    view.innerHTML = '<h1>列印合併貼紙</h1><div class="card"><p>請先到資產清單（固定資產）勾選要印的資產，再按「列印合併貼紙」。</p>' +
+      '<a class="btn primary" href="#/assets">到資產清單</a></div>';
+    return;
+  }
+  const d = new Date();
+  const printDate = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+  const noValue = items.filter((r) => !r['取得價值']).length;
+  const slots = Array.from({ length: FIXED_SHEET.perPage }, (_, i) => i + 1);
+  view.innerHTML = '<div class="no-print"><h1>列印合併貼紙</h1><div class="card"><div class="form">' +
+    '<label>從第幾格開始印（用剩的標籤紙，前面空著）<select id="flStart">' +
+    slots.map((n) => '<option value="' + n + '">第 ' + n + ' 格（第 ' + Math.ceil(n / 2) + ' 列' + (n % 2 ? '左' : '右') + '）</option>').join('') + '</select></label>' +
+    '<label class="radio"><input type="checkbox" id="flGuide"> 印對位框（先用白紙印一張，疊在標籤紙上對光檢查位置）</label></div>' +
+    '<p class="meta">共 <strong>' + items.length + '</strong> 張，<span id="flPages"></span>。列印時請選「實際大小（100%）」、邊界「無」，用 Chrome 或 Edge。</p>' +
+    (noValue ? '<p class="meta" style="color:var(--warn)">有 ' + noValue + ' 件沒有取得價值，貼紙上會空白。匯入財產目錄時一起給學校的固定資產貼紙 PDF 就會補上（學校帳上本來就空白的除外）。</p>' : '') +
+    '<div class="row"><button type="button" class="primary" id="flPrint">列印</button><a class="btn" href="#/assets">返回清單</a></div></div></div>' +
+    '<div class="fl-wrap"><div id="flSheets"></div></div>';
+
+  // 這一頁列印時 A4、邊界 0（加在最後，蓋過其他頁的 @page 設定）
+  const style = document.createElement('style');
+  style.id = 'fixedLabelPage';
+  style.textContent = '@media print { @page { size: A4; margin: 0; } }';
+  document.head.appendChild(style);
+
+  try {
+    if (!window.qrcode) await loadScript(QRCODE_URL);
+  } catch (e) {
+    toast('QR 產生器載入失敗，請重新整理再試：' + e.message, true);
+    return;
+  }
+  const qrBase = state.config.qrBase || (location.origin + '/');
+  const labels = items.map((r) => fixedLabelData(qrBase, r));
+  const qrSvg = (url) => {
+    const qr = qrcode(0, 'M');
+    qr.addData(url);
+    qr.make();
+    return qr.createSvgTag({ cellSize: 1, margin: 0, scalable: true });
+  };
+  const cell = (l) => {
+    if (!l) return '<div class="fl-label"></div>';
+    return '<div class="fl-label"><div class="fl-logo"><img src="' + FIXED_LABEL_LOGO + '" alt=""><b>' + FIXED_LABEL_SCHOOL + '</b></div>' +
+      '<div class="fl-date">' + printDate + '</div><div class="fl-text">' +
+      '<p class="fl-head">部門代號：' + esc(l.dept) + '　資產編號：' + esc(l.code) + '</p>' +
+      l.lines.map((x) => '<p><span>' + esc(x[0]) + '：</span><span>' + esc(x[1]) + '</span></p>').join('') +
+      '</div><div class="fl-qr">' + qrSvg(l.url) + '</div></div>';
+  };
+  const draw = () => {
+    const pages = fixedLabelPages(labels, $('#flStart').value);
+    $('#flPages').textContent = pages.length + ' 頁 A4';
+    $('#flSheets').innerHTML = pages.map((p) => '<div class="fl-sheet' + ($('#flGuide').checked ? ' guide' : '') + '">' + p.map(cell).join('') + '</div>').join('');
+    // 字多放不下時縮小字級（名稱很長、欄位多的）
+    // 第一行（不換行）量實際寬度，留約 1 mm 餘裕：列印和螢幕的字寬可能差一點，不要貼到 QR
+    $('#flSheets').querySelectorAll('.fl-text').forEach((el) => {
+      const head = el.querySelector('.fl-head');
+      let fs = 3;
+      while ((el.scrollHeight > el.clientHeight || head.offsetWidth > el.clientWidth - 4) && fs > 1.6) {
+        fs -= 0.1;
+        el.style.fontSize = fs.toFixed(1) + 'mm';
+      }
+    });
+  };
+  $('#flStart').onchange = draw;
+  $('#flGuide').onchange = draw;
+  $('#flPrint').onclick = () => window.print();
+  // 字型載入後再量，縮字才準
+  if (document.fonts && document.fonts.ready) await document.fonts.ready;
+  draw();
 }
 
 // ----- 系所物品 -----

@@ -131,8 +131,83 @@ function toCsv(rows) {
   return '﻿' + rows.map(function (r) { return r.map(cell).join(','); }).join('\r\n') + '\r\n';
 }
 
+/*
+ * 固定資產合併貼紙：照學校固定資產貼紙的內容，加上本系統 QR，印在 A4 標籤紙
+ * （99.1×33.8 mm，2 欄 8 列，上下留白 13 mm、左右 4 mm、中間 3 mm）。一張取代學校貼紙＋QR 貼紙。
+ * 名稱一律用學校原始的資產名稱（不用名稱修正），和學校帳面一致。
+ */
+var FIXED_SHEET = { cols: 2, rows: 8, perPage: 16 };
+
+/** 20260612 → 2026年06月12日；看不懂的原樣回傳。 */
+function cnDate(ymd) {
+  const m = String(ymd || '').match(/^(\d{4})(\d{2})(\d{2})$/);
+  return m ? m[1] + '年' + m[2] + '月' + m[3] + '日' : String(ymd || '');
+}
+
+/** 440000 → 440,000；空白或看不懂的原樣回傳。 */
+function thousands(value) {
+  const s = String(value === null || value === undefined ? '' : value).trim();
+  if (!/^-?\d+(\.\d+)?$/.test(s)) return s;
+  const parts = s.split('.');
+  return parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (parts[1] ? '.' + parts[1] : '');
+}
+
+/** 要印的固定資產：每個資產編號一張（增值紀錄不另印），照傳入順序。 */
+function fixedLabelAssets(rows) {
+  const seen = {};
+  const out = [];
+  rows.forEach(function (r) {
+    const code = r['資產編號'];
+    if (!code) return;
+    const base = !r['增值次數'] || String(r['增值次數']) === '0';
+    if (seen[code] === undefined) { seen[code] = out.length; out.push(r); } else if (base) out[seen[code]] = r;
+  });
+  return out;
+}
+
+/**
+ * 一張貼紙的內容。lines：[[標題, 值], ...]，照學校貼紙的順序；
+ * 研究計劃編號有才印；有獎補助編號時連同優先序號一起印（學校貼紙也是，優先序號可能空白）。
+ */
+function fixedLabelData(qrBase, row) {
+  const lines = [
+    ['驗收取得日', cnDate(row['驗收取得日'])],
+    ['取得價值', thousands(row['取得價值'])],
+    ['資產名稱', row['資產名稱'] || ''],
+  ];
+  if (row['研究計劃編號']) lines.push(['研究計劃編號', row['研究計劃編號']]);
+  if (row['獎補助編號']) {
+    lines.push(['獎補助編號', row['獎補助編號']]);
+    lines.push(['優先序號', row['優先序號'] || '']);
+  }
+  return {
+    dept: row['部門代號'] || '',
+    code: row['資產編號'] || '',
+    lines: lines,
+    url: labelUrl(qrBase, 'FIXED', row['資產編號']),
+  };
+}
+
+/**
+ * 排成一頁一頁：start 為第一頁從第幾格開始（1～16，用剩的標籤紙前面空著）。
+ * 回傳 [[格0, …, 格15], …]，空格為 null；格的順序為由左而右、由上而下。
+ */
+function fixedLabelPages(items, start) {
+  const per = FIXED_SHEET.perPage;
+  const skip = Math.min(Math.max(parseInt(start, 10) || 1, 1), per) - 1;
+  const cells = new Array(skip).fill(null).concat(items);
+  const pages = [];
+  for (let i = 0; i < cells.length; i += per) {
+    const page = cells.slice(i, i + per);
+    while (page.length < per) page.push(null);
+    pages.push(page);
+  }
+  return pages;
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
     LABEL_COLUMNS, LABEL_WIDTH1, LABEL_WIDTH2, labelColumns, textWidth, splitLabelName, fitLabelName, labelUrl, labelRow, toCsv,
+    FIXED_SHEET, cnDate, thousands, fixedLabelAssets, fixedLabelData, fixedLabelPages,
   };
 }

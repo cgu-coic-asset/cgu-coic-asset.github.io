@@ -4,9 +4,12 @@
 支援：
 - 固定資產「財產目錄（使用部門）」
 - 保管品「個人保管工具明細表」（可一次給多個部門的 PDF，合併成一個檔）
+- 學校「固定資產貼紙」PDF：和財產目錄一起給，補上取得價值、獎補助編號、優先序號
+  （合併貼紙要印；只給貼紙不行，貼紙沒有保管人等必要欄位）
 
 用法：
   python3 tools/pdf_to_excel.py 20260413_固定資產清單.pdf -o 固定資產.xlsx
+  python3 tools/pdf_to_excel.py 20261207_全院固定資產.pdf 固定資產貼紙12_20261207.pdf -o 固定資產.xlsx
   python3 tools/pdf_to_excel.py 20260401_D000_ALL個人保管品.pdf 20260401_D100_ALL個人保管品.pdf -o 保管品.xlsx
 
 需要：pdftotext（Mac：brew install poppler）、openpyxl、node。
@@ -140,8 +143,75 @@ def parse_fixed(pages):
         m = re.match(r'^(\S+)\s*(.*)$', f.get('保管人', ''))
         f['保管人代號'], f['保管人姓名'] = (m.group(1), m.group(2)) if m else ('', '')
         f['部門代號'] = r['部門代號']
+        f['目錄獎補助編號'] = f.pop('獎補助編號', '')  # 寫法和貼紙不同，不匯入（見 merge_sticker）
         out.append(f)
     return out
+
+
+# ---------- 學校固定資產貼紙 ----------
+
+# 一頁 2 欄 5 列；每張的欄位以「標題：」開頭，資產名稱可能跨行，左下角是列印日
+STICKER_LABELS = ['部門代號', '資產編號', '驗收取得日', '取得價值', '資產名稱', '研究計劃編號', '獎補助編號', '優先序號']
+STICKER_RE = re.compile('(' + '|'.join(STICKER_LABELS) + ')：')
+STICKER_COL_X = 300
+
+
+def parse_sticker(pages):
+    """回傳 {資產編號: {欄位: 值}}；取得價值去千分位，驗收取得日轉 YYYYMMDD。"""
+    out = {}
+    for page in pages:
+        for col in (0, 1):
+            cur = field = None
+            for _, words in page:
+                ws = [t for x, t in words if (x >= STICKER_COL_X) == bool(col) and t != '長庚大學']
+                if not ws:
+                    continue
+                text = join_wrapped(ws)
+                if re.fullmatch(r'\d{8}', text):  # 列印日
+                    field = None
+                    continue
+                parts = STICKER_RE.split(text)
+                if parts[0].strip() and cur is not None and field:
+                    cur[field] = join_wrapped([cur.get(field, ''), parts[0].strip()])
+                for i in range(1, len(parts), 2):
+                    field = parts[i]
+                    if field == '部門代號':
+                        cur = {}
+                    cur[field] = join_wrapped([cur.get(field, ''), parts[i + 1].strip()])
+                    if field == '資產編號':
+                        out[cur[field]] = cur
+    for r in out.values():
+        r['取得價值'] = r.get('取得價值', '').replace(',', '')
+        m = re.match(r'(\d{4})年(\d{2})月(\d{2})日', r.get('驗收取得日', ''))
+        if m:
+            r['驗收取得日'] = ''.join(m.groups())
+    return out
+
+
+# 以貼紙為準的欄位；沒給貼紙時不放進 Excel，匯入才不會把系統裡已有的值清空或蓋成財產目錄的寫法
+STICKER_ONLY = ('取得價值', '獎補助編號', '優先序號')
+
+
+def merge_sticker(rows, stickers):
+    """貼紙的取得價值、獎補助編號、優先序號補進增值次數 0 那列（研究計劃編號財產目錄空白時才補）；回傳對不上的提醒。
+    財產目錄的獎補助編號欄寫法不同（例 109EW102A＝年度＋優先序號），以貼紙的為準。"""
+    notes = []
+    by_code = {r['資產編號']: r for r in rows if r.get('增值次數', '0') in ('', '0')}
+    for code, s in stickers.items():
+        r = by_code.get(code)
+        if r is None:
+            notes.append(f'貼紙 {code} 在財產目錄找不到，略過')
+            continue
+        for k in STICKER_ONLY:
+            r[k] = s.get(k, '')
+        if s.get('研究計劃編號') and not r.get('研究計劃編號'):
+            r['研究計劃編號'] = s['研究計劃編號']
+        if s.get('驗收取得日') and r.get('驗收取得日') and s['驗收取得日'] != r['驗收取得日']:
+            notes.append(f'{code} 驗收取得日不同：財產目錄 {r["驗收取得日"]}、貼紙 {s["驗收取得日"]}（用財產目錄）')
+    missing = [c for c in by_code if c not in stickers]
+    if missing:
+        notes.append(f'財產目錄有 {len(missing)} 件沒有貼紙（沒有取得價值），例：{missing[:3]}')
+    return notes
 
 
 # ---------- 保管品 ----------
@@ -207,9 +277,11 @@ def detect(pages):
     first = ''.join(t for _, ws in pages[0][:3] for _, t in ws)
     if '財產目錄' in first:
         return 'FIXED'
+    if '部門代號：' in first and '資產編號：' in first:
+        return 'STICKER'
     if '個人保管工具明細表' in first.replace(' ', ''):
         return 'CUSTODY'
-    sys.exit('看不出是哪一種報表（財產目錄／個人保管工具明細表）')
+    sys.exit('看不出是哪一種報表（財產目錄／個人保管工具明細表／固定資產貼紙）')
 
 
 def main():
@@ -218,10 +290,15 @@ def main():
     ap.add_argument('-o', '--output', required=True)
     args = ap.parse_args()
 
-    kind, rows = None, []
+    kind, rows, stickers = None, [], {}
     for pdf in args.pdf:
         pages = read_pages(pdf)
         k = detect(pages)
+        if k == 'STICKER':
+            part = parse_sticker(pages)
+            print(f'{pdf}：貼紙 {len(part)} 張')
+            stickers.update(part)
+            continue
         if kind and k != kind:
             sys.exit('一次只能轉同一種報表')
         kind = k
@@ -229,8 +306,19 @@ def main():
         print(f'{pdf}：{len(part)} 筆')
         rows += part
 
+    if stickers and kind != 'FIXED':
+        sys.exit('固定資產貼紙要和財產目錄一起給（貼紙沒有保管人等必要欄位）')
+    if kind is None:
+        sys.exit('沒有財產目錄或保管品明細表')
     template = load_templates()[kind]
     cols = [c['name'] for c in template['columns']]
+    if kind == 'FIXED':
+        if stickers:
+            for n in merge_sticker(rows, stickers):
+                print('注意：' + n)
+        else:
+            cols = [c for c in cols if c not in STICKER_ONLY]
+            print('沒有給固定資產貼紙 PDF：取得價值、獎補助編號、優先序號不匯入（系統裡已有的值不變）')
     wb = Workbook()
     ws = wb.active
     ws.title = template['label']
@@ -246,7 +334,7 @@ def main():
     print(f'已輸出 {args.output}：{len(rows)} 筆')
 
     # 範本沒有的欄位：有內容就提醒，避免漏看
-    extra = ['數量', '單位', '獎補助編號', '附註', '增值補充說明'] if kind == 'FIXED' else ['處理方式', '移入']
+    extra = ['數量', '單位', '附註', '增值補充說明'] if kind == 'FIXED' else ['處理方式', '移入']
     for name in extra:
         vals = [r.get(name, '') for r in rows]
         if name == '數量':
