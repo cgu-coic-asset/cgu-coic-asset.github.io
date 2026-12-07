@@ -122,3 +122,29 @@ test('待補照片只是佔位：晚到但時間較早的完整結果仍取代�
   const rejected = R('A', '正常', { '狀態': '退回', '盤點時間': '2026-12-04 09:00:00' });
   assert.strictEqual(inv.latestResults([rejected, mark], 'B1')['A'], mark, '退回後再標待補照片：以標記為準');
 });
+
+test('盤點照片設定：保管品、系所物品可不拍，固定資產一律三張', () => {
+  assert.strictEqual(inv.inventoryPhotoOn('要'), true);
+  assert.strictEqual(inv.inventoryPhotoOn(''), false);
+  assert.strictEqual(inv.inventoryPhotoOn('不要'), false);
+  assert.strictEqual(inv.requiredPhotoCount('FIXED', {}, false), 3);
+  assert.strictEqual(inv.requiredPhotoCount('ITEM', { '資產編號': '3140101-03' }, false), 3, '連結固定資產的系所物品照固定資產');
+  assert.strictEqual(inv.requiredPhotoCount('ITEM', {}, false), 0);
+  assert.strictEqual(inv.requiredPhotoCount('CUSTODY', {}, false), 0);
+  assert.strictEqual(inv.requiredPhotoCount('CUSTODY', {}, true), 1);
+  assert.strictEqual(inv.requiredPhotoCount('CUSTODY', {}), 1, '沒給設定時照舊要拍');
+  assert.strictEqual(inv.validateInventoryInput('CUSTODY', {}, { result: '正常', photoCount: 0, quantity: '3', photoOn: false }), '');
+  assert.strictEqual(inv.validateInventoryInput('CUSTODY', {}, { result: '正常', photoCount: 0, quantity: '3', photoOn: true }), '至少要拍 1 張照片');
+  assert.strictEqual(inv.validateInventoryInput('ITEM', {}, { result: '正常', photoCount: 0, photoOn: false }), '');
+  assert.strictEqual(inv.validateInventoryInput('FIXED', {}, { result: '正常', photoCount: 0, photoOn: false }), '至少要拍 1 張照片');
+  assert.strictEqual(inv.resultStatusFor('CUSTODY', {}, 0, false, false), '有效');
+  assert.strictEqual(inv.resultStatusFor('FIXED', {}, 0, false, false), '待核可');
+});
+
+test('不拍照直接算已盤的數量', () => {
+  assert.strictEqual(inv.quickQuantity('CUSTODY', { '帳面數量': 5 }, '正常'), '5');
+  assert.strictEqual(inv.quickQuantity('CUSTODY', { '帳面數量': 5 }, '找不到'), '0');
+  assert.strictEqual(inv.quickQuantity('CUSTODY', { '帳面數量': 5 }, '數量不符'), null);
+  assert.strictEqual(inv.quickQuantity('CUSTODY', { '帳面數量': '' }, '正常'), null);
+  assert.strictEqual(inv.quickQuantity('ITEM', {}, '正常'), '');
+});

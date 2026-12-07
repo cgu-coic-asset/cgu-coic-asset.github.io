@@ -39,6 +39,24 @@ function inventoryPhotoSlots(type, row) {
   return INVENTORY_PHOTO_SLOTS[type];
 }
 
+/** 設定「盤點照片」：保管品、系所物品盤點要不要拍照（學校沒要求）；固定資產一律照格數拍。 */
+var INV_PHOTO_SETTING = '盤點照片（保管品、系所物品）';
+
+/** 設定值 → 要不要拍；只有「要」才要，空白或其他都是不要。 */
+function inventoryPhotoOn(settingText) {
+  return String(settingText || '').trim() === '要';
+}
+
+/**
+ * 這件盤點至少要幾張照片：固定資產與連結固定資產的系所物品照格數；
+ * 保管品、系所物品看設定（photoOn === false 時 0 張，照片格仍可選填）。photoOn 省略＝要。
+ */
+function requiredPhotoCount(type, row, photoOn) {
+  const slots = inventoryPhotoSlots(type, row).length;
+  if (type === 'FIXED' || (type === 'ITEM' && row && String(row['資產編號'] || ''))) return slots;
+  return photoOn === false ? 0 : slots;
+}
+
 /** 盤點清單用的篩選鍵（和 filterAssets 共用）；只有這些會存進批次範圍。 */
 var SCOPE_FIELDS = ['部門代號', '保管人代號', '經管人', '位置'];
 
@@ -188,6 +206,18 @@ function batchStats(scopeKeys, results) {
   return s;
 }
 
+/**
+ * 不拍照直接算已盤時（勾選、掃描器快速盤點）的實際數量：保管品找不到記 0，其他照帳面；
+ * 「數量不符」要逐件填數量，回傳 null。其他類型回傳 ''。
+ */
+function quickQuantity(type, row, result) {
+  if (type !== 'CUSTODY') return '';
+  if (result === '數量不符') return null;
+  if (result === '找不到') return '0';
+  const n = parseInt((row || {})['帳面數量'], 10);
+  return isNaN(n) ? null : String(n);
+}
+
 /** 保管品：依實際數量建議結果；數量不是整數回傳 null。 */
 function suggestCustodyResult(quantity, bookQuantity) {
   const q = String(quantity).trim();
@@ -198,16 +228,16 @@ function suggestCustodyResult(quantity, bookQuantity) {
 }
 
 /**
- * 檢查盤點輸入；回傳錯誤訊息或空字串。photoCount：照片張數。
- * 照片不足時要填 shortReason（拍不到的原因），送出後待 Super 核可；至少要一張。
+ * 檢查盤點輸入；回傳錯誤訊息或空字串。photoCount：照片張數；photoOn：設定「盤點照片」（見 requiredPhotoCount）。
+ * 照片不足時要填 shortReason（拍不到的原因），送出後待 Super 核可；要拍的至少要一張。
  */
 function validateInventoryInput(type, row, input) {
   const results = INVENTORY_RESULTS[type];
   if (results.indexOf(input.result) === -1) return '請選擇盤點結果';
-  const need = inventoryPhotoSlots(type, row).length;
+  const need = requiredPhotoCount(type, row, input.photoOn);
   const have = input.photoCount || 0;
   if (input.photoLater) return have ? '先勾選、照片之後補時不要附照片' : '';
-  if (have < need) {
+  if (need && have < need) {
     if (!have) return '至少要拍 1 張照片';
     if (!String(input.shortReason || '').trim()) return '需要 ' + need + ' 張照片，目前 ' + have + ' 張；拍不到請填原因（送 Super 核可）';
   }
@@ -215,9 +245,9 @@ function validateInventoryInput(type, row, input) {
   return '';
 }
 
-/** 照片不足時這筆結果的狀態：Super 自己盤直接有效，其他人待核可。 */
-function resultStatusFor(type, row, photoCount, isSuper) {
-  if (photoCount >= inventoryPhotoSlots(type, row).length || isSuper) return RESULT_VALID;
+/** 照片不足時這筆結果的狀態：Super 自己盤直接有效，其他人待核可。photoOn 見 requiredPhotoCount。 */
+function resultStatusFor(type, row, photoCount, isSuper, photoOn) {
+  if (photoCount >= requiredPhotoCount(type, row, photoOn) || isSuper) return RESULT_VALID;
   return RESULT_PENDING;
 }
 
@@ -239,7 +269,7 @@ function lastValidResults(rows, type, keys) {
 if (typeof module !== 'undefined') {
   module.exports = {
     BATCH_ACTIVE, BATCH_CLOSED, BATCH_VOID, INV_ONSITE, INV_SELF, RESULT_VALID, RESULT_REJECTED, RESULT_PENDING, RESULT_VOID, RESULT_NEED_PHOTO,
-    INVENTORY_RESULTS, INVENTORY_PHOTO_SLOTS, SCOPE_FIELDS, FOLLOW_UP_MAX, inventoryPhotoSlots, cleanScope, scopeText, nextBatchId,
+    INVENTORY_RESULTS, INVENTORY_PHOTO_SLOTS, SCOPE_FIELDS, FOLLOW_UP_MAX, INV_PHOTO_SETTING, inventoryPhotoOn, requiredPhotoCount, quickQuantity, inventoryPhotoSlots, cleanScope, scopeText, nextBatchId,
     isBatchActive, isBatchVoid, followUpName, isNewerResult, latestResults, inventoryState, isAbnormal, matchInventoryFilter, batchStats,
     suggestCustodyResult, validateInventoryInput, resultStatusFor, lastValidResults,
   };

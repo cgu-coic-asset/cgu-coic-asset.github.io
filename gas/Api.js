@@ -10,6 +10,7 @@ function actions_() {
       handler: function (payload, actor) {
         const me = { email: actor.email, name: actor.name, role: actor.role, loggedIn: actor.loggedIn, codes: actor.codes };
         if (can(actor.role, 'loan.manage')) me.temp = tempEnabled(setting_(TEMP_SETTING));
+        if (can(actor.role, 'inventory.self')) me.invPhoto = invPhotoOn_();
         return me;
       },
     },
@@ -37,6 +38,7 @@ function actions_() {
     'inventory.submit': { perm: 'inventory.self', write: true, prepare: prepareInventorySubmit_, handler: inventorySubmit_ },
     'inventory.submitMany': { perm: 'inventory.self', write: true, prepare: prepareInventorySubmitMany_, handler: inventorySubmitMany_ },
     'inventory.markMany': { perm: 'inventory.record', write: true, handler: inventoryMarkMany_ },
+    'inventory.setPhoto': { perm: 'system.manage', write: true, handler: inventorySetPhoto_ },
     'inventory.approve': { perm: 'inventory.approve', write: true, handler: inventoryApprove_ },
     'inventory.voidBatch': { perm: 'inventory.approve', write: true, handler: inventoryVoidBatch_ },
     'inventory.restoreBatch': { perm: 'inventory.approve', write: true, handler: inventoryRestoreBatch_ },

@@ -238,6 +238,19 @@ function photoTarget_(type, main) {
   return { type: type, key: photoAssetKey(type, main) };
 }
 
+/** 設定「盤點照片」：保管品、系所物品盤點要不要拍照（見 shared/inventory.js requiredPhotoCount）。 */
+function invPhotoOn_() {
+  return inventoryPhotoOn(setting_(INV_PHOTO_SETTING));
+}
+
+/** Super 切換保管品、系所物品盤點要不要拍照。payload：{ on }。 */
+function inventorySetPhoto_(payload, actor) {
+  const value = payload.on ? '要' : '不要';
+  writeSetting_(INV_PHOTO_SETTING, value, actor);
+  writeLog_(actor, '盤點照片' + (payload.on ? '改為要拍' : '改為不拍'), '設定', INV_PHOTO_SETTING, '', { 值: value }, '', '網頁');
+  return { on: !!payload.on };
+}
+
 function requireActiveBatch_(batchId, type) {
   const batch = activeBatches_().find(function (b) { return b['批次編號'] === batchId; });
   if (!batch) throw new AppError('BAD_REQUEST', '這個盤點批次不存在或已結束，請重新整理');
@@ -374,7 +387,9 @@ function inventorySubmitMany_(payload, actor, prepared) {
 
 /**
  * 先勾選、照片之後補：一次把多件標成「待補照片」（選結果，不附照片；不算已盤、不更新資產）。
- * payload：{ batchId, type, keys, result, note }。已盤、待核可、已是待補照片的跳過。回傳 { marked, skipped }。
+ * 不用拍照的（設定「盤點照片」不要時的保管品、未連結固定資產的系所物品）直接寫有效結果、更新資產，
+ * 保管品數量照帳面（找不到記 0；「數量不符」要逐件填，跳過）。勾選與掃描器快速盤點共用。
+ * payload：{ batchId, type, keys, result, note }。已盤、待核可、已是待補照片的跳過。回傳 { marked（待補照片）, done（已盤）, skipped }。
  */
 function inventoryMarkMany_(payload, actor) {
   const type = payload.type;
@@ -390,14 +405,23 @@ function inventoryMarkMany_(payload, actor) {
   const stamp = nowText.replace(/\D/g, '');
   const note = String(payload.note || '').trim().slice(0, 500);
   const method = actor.role === ROLE_USER ? INV_SELF : INV_ONSITE;
+  const photoOn = invPhotoOn_();
   const rows = [];
   const skipped = [];
+  let done = 0;
   keys.forEach(function (k) {
     const main = byKey[k];
     if (!main) { skipped.push({ key: k, reason: '找不到' }); return; }
     try { assertCanInventory_(actor, type, main); } catch (e) { skipped.push({ key: k, reason: e.message }); return; }
     const st = inventoryState(latest[k]);
     if (st === '已盤' || st === '待核可' || st === '待補照片') { skipped.push({ key: k, reason: st }); return; }
+    if (!requiredPhotoCount(type, main, photoOn)) {
+      const qty = quickQuantity(type, main, payload.result);
+      if (qty === null) { skipped.push({ key: k, reason: payload.result === '數量不符' ? '數量不符要逐件填數量' : '帳面數量不是整數，請逐件盤' }); return; }
+      writeInventoryResult_(type, main, batch, { result: payload.result, quantity: qty, location: '', note: note }, [], nowText, '', actor);
+      done++;
+      return;
+    }
     rows.push(stampNew({
       '結果編號': 'R' + stamp + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(),
       '批次編號': batch['批次編號'], '類型': type, '資產鍵': k, '結果': payload.result, '實際數量': '',
@@ -411,7 +435,7 @@ function inventoryMarkMany_(payload, actor) {
       return { action: '盤點（待補照片）', objectType: t.label, key: r['資產鍵'], before: '', after: { 批次: batch['批次編號'], 結果: r['結果'], 狀態: RESULT_NEED_PHOTO } };
     }), note);
   }
-  return { marked: rows.length, skipped: skipped };
+  return { marked: rows.length, done: done, skipped: skipped };
 }
 
 /** 裝置送來的盤點時間（yyyy-MM-dd HH:mm:ss）；沒有、格式不對或在未來（容許 10 分鐘誤差）就用現在。 */
@@ -445,11 +469,12 @@ function writeInventoryResult_(type, main, batch, payload, photoIds, at, submitI
   const key = assetKey(type, main);
   const count = photoIds.filter(Boolean).length;
   const shortReason = String(payload.shortReason || '').trim().slice(0, 300);
-  const err = validateInventoryInput(type, main, { result: payload.result, photoCount: count, quantity: payload.quantity, shortReason: shortReason });
+  const photoOn = invPhotoOn_();
+  const err = validateInventoryInput(type, main, { result: payload.result, photoCount: count, quantity: payload.quantity, shortReason: shortReason, photoOn: photoOn });
   if (err) throw new AppError('BAD_REQUEST', err);
   const isSuper = actor.role === ROLE_SUPER;
-  const status = resultStatusFor(type, main, count, isSuper);
-  const short = count < inventoryPhotoSlots(type, main).length;
+  const status = resultStatusFor(type, main, count, isSuper, photoOn);
+  const short = count < requiredPhotoCount(type, main, photoOn);
 
   const nowText = now_();
   const date = at.replace(/\D/g, '').slice(0, 8);

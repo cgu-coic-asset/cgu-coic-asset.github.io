@@ -2331,13 +2331,34 @@ async function viewInventory(view) {
     '<div class="meta">' + esc(ASSET_TYPES[b['類型']].label) + '｜範圍 ' + esc(b['範圍說明']) + '｜' + fmtDate(b['開始日']) +
     (b['截止日'] ? ' ～ ' + fmtDate(b['截止日']) : '') + '｜' + esc(b['批次編號']) + (b['作廢原因'] ? '｜作廢：' + esc(b['作廢原因']) : '') + '</div></a></li>';
   const pendingTotal = data.batches.filter((b) => !isBatchVoid(b)).reduce((n, b) => n + (b.pendingCount || 0), 0);
+  const photoOn = invPhotoOn();
   view.innerHTML = '<h1>盤點</h1><div class="row" style="margin-bottom:10px"><button type="button" class="primary" id="bNew">＋ 建立批次</button>' +
     '<a class="btn" href="#/scan">掃描 QR</a></div>' +
     (isSuper && pendingTotal ? '<div class="card"><strong>照片不足、待你核可的有 ' + pendingTotal + ' 件</strong><div class="meta">進批次頁的「待核可」區處理。</div></div>' : '') +
+    '<div class="card"><div class="row spread"><div><strong>保管品、系所物品盤點：' + (photoOn ? '要拍照' : '不用拍照') + '</strong>' +
+      '<div class="meta">固定資產（含連結固定資產的系所物品）一律三張，可先掃描勾選、照片之後補。</div></div>' +
+      (can(state.me.role, 'system.manage') ? '<button type="button" class="small" id="invPhotoBtn">改成' + (photoOn ? '不用拍照' : '要拍照') + '</button>' : '') + '</div></div>' +
     '<div class="card"><h2>進行中</h2><ul class="list">' + (active.map(item).join('') || '<li class="muted">沒有進行中的批次。建立批次後，資產頁的「盤點」才會開啟。</li>') + '</ul></div>' +
     (closed.length ? '<details><summary>已結束（' + closed.length + '）</summary><div class="card"><ul class="list">' + closed.map(item).join('') + '</ul></div></details>' : '') +
     (voided.length ? '<details><summary>已作廢・不算正式盤點（' + voided.length + '）</summary><div class="card"><p class="meta muted">測試或建錯的批次。結果與照片保留當紀錄，不列入盤點資料表與最近盤點；Super 可還原或永久刪除。</p><ul class="list">' + voided.map(item).join('') + '</ul></div></details>' : '');
   $('#bNew').onclick = () => createBatchDialog(data.managers);
+  if ($('#invPhotoBtn')) $('#invPhotoBtn').onclick = async (ev) => {
+    const on = !photoOn;
+    if (!confirm(on ? '保管品、系所物品盤點改成要拍照（至少一張全貌；不足要填原因送 Super 核可）？' : '保管品、系所物品盤點改成不用拍照（照片選填，勾選或掃描就算已盤）？\n固定資產照舊要三張。')) return;
+    ev.target.disabled = true;
+    try {
+      await api('inventory.setPhoto', { on });
+      state.me.invPhoto = on;
+      toast(on ? '已改成要拍照' : '已改成不用拍照');
+      state.viewSeq++;
+      viewInventory(view);
+    } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+  };
+}
+
+/** 設定「盤點照片」：保管品、系所物品要不要拍照。後端還沒回這個欄位（舊版）時當作要拍。 */
+function invPhotoOn() {
+  return state.me.invPhoto !== false;
 }
 
 function createBatchDialog(managers) {
@@ -2417,6 +2438,8 @@ async function viewBatch(view, params) {
   const code = (k) => { const r = byKey[k]; return type === 'CUSTODY' && r ? r['材料編號'] : type === 'ITEM' && r ? (r['系所編號'] || k) : k; };
   const where = (k) => byKey[k] ? '｜' + esc(currentLocation(byKey[k]) || '位置未填') + (byKey[k]['保管人姓名'] ? '｜' + esc(byKey[k]['保管人姓名']) : '') : '';
   const canMark = active && !voided;
+  // 不用拍照的類型（設定「盤點照片」不要）：勾選直接算已盤；連結固定資產的系所物品仍記待補照片
+  const noPhoto = type !== 'FIXED' && !requiredPhotoCount(type, {}, invPhotoOn());
   const missLi = (k) => '<li>' + (canMark && byKey[k] && !localInvState(id, type, k) ? '<label class="radio" style="float:right"><input type="checkbox" data-pick="' + esc(k) + '"> 勾選</label>' : '') +
     link(k, '<strong>' + esc(name(k)) + '</strong>') + '<div class="meta">' + esc(code(k)) + where(k) +
     (inventoryState(latest[k]) === '退回' ? '｜<span class="chip bad">被退回：' + esc(latest[k]['退回原因']) + '</span>' : '') + '</div>' +
@@ -2479,7 +2502,7 @@ async function viewBatch(view, params) {
     (queued.length ? '<div class="card"><h2>這台裝置待上傳（' + queued.length + '）</h2><ul class="list">' + queued.map(missLi).join('') + '</ul></div>' : '') +
     '<div class="card"><div class="row spread"><h2>未盤（' + missing.length + '）</h2>' + (canMark && missing.length ? '<label class="radio"><input type="checkbox" id="pickAll"> 全選</label>' : '') + '</div>' +
     (canMark && missing.length ? '<div class="row" id="markBar" hidden style="margin-bottom:8px"><span id="markCount"></span><select id="markResult">' +
-      INVENTORY_RESULTS[type].map((r) => '<option>' + r + '</option>').join('') + '</select><button type="button" class="primary small" id="markBtn">標記已盤・照片之後補</button></div>' : '') +
+      INVENTORY_RESULTS[type].map((r) => '<option>' + r + '</option>').join('') + '</select><button type="button" class="primary small" id="markBtn">' + (noPhoto ? '標記已盤（不拍照）' : '標記已盤・照片之後補') + '</button></div>' : '') +
     '<ul class="list">' + (missing.map(missLi).join('') || '<li class="muted">範圍內全部盤完。</li>') + '</ul></div>' +
     '<div class="card"><h2>盤點結果（' + data.results.length + '）</h2><ul class="list">' + (results || '<li class="muted">還沒有結果。</li>') + '</ul></div>' +
     '<a class="btn" href="#/inventory">回盤點</a>';
@@ -2502,11 +2525,12 @@ async function viewBatch(view, params) {
   if ($('#pickAll')) $('#pickAll').onchange = () => { view.querySelectorAll('[data-pick]').forEach((x) => { x.checked = $('#pickAll').checked; }); syncBar(); };
   if ($('#markBtn')) $('#markBtn').onclick = async (ev) => {
     const keys = picks();
-    if (!confirm('把 ' + keys.length + ' 件標成「已盤・待補照片」（結果：' + $('#markResult').value + '）？\n照片補齊前不算已盤，也不會印在盤點資料表。')) return;
+    if (!confirm(noPhoto ? '把 ' + keys.length + ' 件標成已盤（結果：' + $('#markResult').value + '）？' + (type === 'CUSTODY' ? '\n實際數量照帳面（找不到記 0）；數量不符請逐件盤。' : '\n連結固定資產的系所物品仍要拍照，會記為待補照片。')
+      : '把 ' + keys.length + ' 件標成「已盤・待補照片」（結果：' + $('#markResult').value + '）？\n照片補齊前不算已盤，也不會印在盤點資料表。')) return;
     ev.target.disabled = true;
     try {
       const r = await api('inventory.markMany', { batchId: id, type, keys, result: $('#markResult').value });
-      toast('已標記 ' + r.marked + ' 件' + (r.skipped.length ? '，跳過 ' + r.skipped.length + ' 件（' + r.skipped.map((x) => x.key + ' ' + x.reason).slice(0, 3).join('、') + '）' : ''));
+      toast((r.done ? '已盤 ' + r.done + ' 件' + (r.marked ? '、' : '') : '') + (r.marked || !r.done ? '待補照片 ' + r.marked + ' 件' : '') + (r.skipped.length ? '，跳過 ' + r.skipped.length + ' 件（' + r.skipped.map((x) => x.key + ' ' + x.reason).slice(0, 3).join('、') + '）' : ''));
       again();
     } catch (e) { ev.target.disabled = false; toast(e.message, true); }
   };
@@ -2599,8 +2623,13 @@ function findRowByScan(type, rows, key) {
 }
 
 /**
- * 連續掃描盤點：相機一直開著，掃到就直接開盤點畫面（不必先進資產頁），送出後自動回到掃描。
- * 資產清單用進來時抓的那一份，不每件重抓；上傳在背景。
+ * 連續掃描盤點，兩種模式（Admin、Super 可切換，記在這台裝置）：
+ * - 相機逐件：相機一直開著，掃到就直接開盤點畫面（不必先進資產頁），送出後自動回到掃描。上傳在背景。
+ * - 掃描器快速：USB／藍牙 QR 掃描器當鍵盤，掃一張記一件、不開畫面（inventory.markMany）：
+ *   要拍照的（固定資產、連結固定資產的系所物品）記「已勾選・待補照片」，照片到電腦補照片工作台補；
+ *   不用拍照的（設定「盤點照片」不要時的保管品、系所物品）直接算已盤，保管品數量照帳面。
+ *   幾件湊一批送出；還沒送到的存在這台裝置，重新打開這頁會接著送。
+ * 資產清單用進來時抓的那一份，不每件重抓。
  */
 async function viewBatchScan(view, params) {
   const id = params[0];
@@ -2621,58 +2650,231 @@ async function viewBatchScan(view, params) {
   const rows = assets.rows.slice();
   const scope = scopeKeys(type, rows, b);
   const latest = latestResults(data.results, id);
-  const doneHere = []; // 這次掃描盤的（顯示用）
+  const codeOf = (row, key) => type === 'CUSTODY' ? row['材料編號'] : type === 'ITEM' ? (row['系所編號'] || key) : key;
+  const canHw = can(state.me.role, 'inventory.record');
+  let mode = 'cam';
+  try { if (canHw && localStorage.getItem('invScanMode') === 'hw') mode = 'hw'; } catch (e) { /* 不能存就用預設 */ }
   view.innerHTML = '<h1>' + esc(b['名稱']) + '</h1>' +
-    '<div class="card"><div class="scanbox"><video id="scanVideo" playsinline muted autoplay></video><div class="scanframe"></div></div>' +
-    '<p class="meta muted" id="scanMsg" style="margin:8px 0 0">正在開啟相機…</p></div>' +
-    '<div class="card"><form id="scanForm" class="row"><input id="scanInput" class="grow1" placeholder="或輸入編號" autocomplete="off" autocapitalize="characters">' +
-    '<button class="primary" type="submit">盤點</button></form></div>' +
+    (canHw ? '<div class="tabs" id="bsModes"><button type="button" data-mode="cam">📷 相機逐件</button><button type="button" data-mode="hw">⌨ 掃描器快速</button></div>' : '') +
+    '<div id="bsBody"></div>' +
     '<div class="card"><div class="row spread"><strong id="bsCount"></strong><a class="btn small" href="#/inventory/' + encodeURIComponent(id) + '">回批次</a></div>' +
     '<ul class="list" id="bsList"></ul></div>';
-  const drawList = () => {
-    if (seq !== state.viewSeq) return false;
-    const st = batchStats(Object.keys(scope), latest);
-    const local = Object.keys(scope).filter((k) => inventoryState(latest[k]) !== '已盤' && localInvState(id, type, k)).length;
-    $('#bsCount').textContent = '已盤 ' + st.done + (local ? '＋待上傳 ' + local : '') + '／' + st.total;
-    $('#bsList').innerHTML = doneHere.slice().reverse().map((d) => '<li><strong>' + esc(d.name) + '</strong><div class="meta">' + esc(d.code) + '</div><div class="row chips">' +
-      (localInvChip(id, type, d.key) || '<span class="chip ok">已上傳</span>') + '</div></li>').join('') || '<li class="muted">掃一張貼紙開始。</li>';
-    return true;
-  };
-  invQueue.onChange.push(drawList);
-  drawList();
-  let busy = false;
-  const open = async (text, manual) => {
-    if (busy) return;
-    busy = true;
-    try { await openScanned(text, manual); } finally { busy = false; }
-  };
-  const openScanned = async (text, manual) => {
+
+  /** 掃到的文字 → { p, row }；連結固定資產的系所物品在固定資產批次裡＝那件固定資產。 */
+  const resolveScan = async (text) => {
     const p = parseQrText(text);
     let row = null;
     if (p && p.type === type) row = findRowByScan(type, rows, p.key);
     else if (p && p.type === 'ITEM' && type === 'FIXED') {
-      // 連結固定資產的系所物品：盤的是那件固定資產
       if (!fixedRows) fixedRows = (await loadAssets('ITEM')).rows;
       const item = findRowByScan('ITEM', fixedRows, p.key);
       if (item && item['資產編號']) row = findRowByScan('FIXED', rows, item['資產編號']);
     }
-    if (!row) {
-      toast(p ? '這張不是本批次（' + ASSET_TYPES[type].label + '）的資產，或清單裡沒有' : (manual ? '看不懂這個編號' : '這不是本系統的 QR 貼紙'), true);
-      return; // 相機繼續掃
+    return { p, row };
+  };
+  const notFound = (p, manual) => p ? '這張不是本批次（' + ASSET_TYPES[type].label + '）的資產，或清單裡沒有' : (manual ? '看不懂這個編號' : '這不是本系統的 QR 貼紙');
+
+  // ----- 清單：相機模式列這次盤的（含背景上傳狀態）；掃描器模式列這次掃的與送出結果 -----
+  const doneHere = []; // 相機模式這次盤的
+  const hw = { log: [], pending: [], sending: false, timer: null }; // log：{ key, name, code, result, status, note }
+  const pendKey = 'invHwPending|' + state.me.email + '|' + id;
+  const savePending = () => {
+    try { localStorage.setItem(pendKey, JSON.stringify(hw.pending.map((x) => ({ key: x.key, result: x.result })))); } catch (e) { /* 只是保險 */ }
+  };
+  const drawList = () => {
+    if (seq !== state.viewSeq) return false;
+    const st = batchStats(Object.keys(scope), latest);
+    const local = Object.keys(scope).filter((k) => inventoryState(latest[k]) !== '已盤' && localInvState(id, type, k)).length;
+    $('#bsCount').textContent = '已盤 ' + st.done + (local ? '＋待上傳 ' + local : '') + (st.needPhoto.length ? '｜待補照片 ' + st.needPhoto.length : '') + '／' + st.total;
+    if (mode === 'hw') {
+      const chip = (x) => x.status === '送出中' ? '<span class="chip">送出中</span>' : x.status === '待重送' ? '<span class="chip warn">沒送到，稍後重送</span>'
+        : x.status === '已盤' ? '<span class="chip ok">已盤・' + esc(x.result) + '</span>' : x.status === '待補照片' ? '<span class="chip warn">待補照片・' + esc(x.result) + '</span>'
+          : '<span class="chip bad">' + esc(x.status) + '</span>';
+      $('#bsList').innerHTML = hw.log.slice().reverse().map((x) => '<li><strong>' + esc(x.name) + '</strong><div class="meta">' + esc(x.code) + (x.note ? '｜' + esc(x.note) : '') + '</div>' +
+        '<div class="row chips">' + chip(x) + '</div></li>').join('') || '<li class="muted">掃一張貼紙開始。</li>';
+    } else {
+      $('#bsList').innerHTML = doneHere.slice().reverse().map((d) => '<li><strong>' + esc(d.name) + '</strong><div class="meta">' + esc(d.code) + '</div><div class="row chips">' +
+        (localInvChip(id, type, d.key) || '<span class="chip ok">已上傳</span>') + '</div></li>').join('') || '<li class="muted">掃一張貼紙開始。</li>';
     }
+    return true;
+  };
+  invQueue.onChange.push(drawList);
+
+  // ----- 相機逐件 -----
+  let busy = false;
+  const openScanned = async (text, manual) => {
+    const { p, row } = await resolveScan(text);
+    if (!row) { toast(notFound(p, manual), true); return; } // 相機繼續掃
     const key = assetKey(type, row);
     const note = inventoryState(latest[key]) === '已盤' || localInvState(id, type, key) ? '這件本批次已盤過，再送出以這次為準。' : !scope[key] ? '這件不在批次範圍內（會記為範圍外盤到）。' : '';
     if (note) toast(note);
     stopScanner();
     inventoryDialog(type, row, [b], () => {
-      doneHere.push({ key, name: assetName(type, row), code: type === 'CUSTODY' ? row['材料編號'] : type === 'ITEM' ? (row['系所編號'] || key) : key });
+      doneHere.push({ key, name: assetName(type, row), code: codeOf(row, key) });
       drawList();
-    }, { onClose: () => { if (seq === state.viewSeq) { $('#scanInput').value = ''; startScanner($('#scanVideo'), $('#scanMsg'), onScan); } } });
+    }, { onClose: () => { if (seq === state.viewSeq && mode === 'cam') { $('#scanInput').value = ''; startScanner($('#scanVideo'), $('#scanMsg'), onScan); } } });
+  };
+  const open = async (text, manual) => {
+    if (busy) return;
+    busy = true;
+    try { await openScanned(text, manual); } finally { busy = false; }
   };
   // 掃到時：開畫面前先停相機（open 裡做）；這裡回傳 true 讓掃描器繼續等下一張（沒找到時）
   const onScan = (t) => { open(t); return true; };
-  $('#scanForm').onsubmit = (ev) => { ev.preventDefault(); open($('#scanInput').value, true); };
-  startScanner($('#scanVideo'), $('#scanMsg'), onScan);
+  const renderCam = () => {
+    $('#bsBody').innerHTML = '<div class="card"><div class="scanbox"><video id="scanVideo" playsinline muted autoplay></video><div class="scanframe"></div></div>' +
+      '<p class="meta muted" id="scanMsg" style="margin:8px 0 0">正在開啟相機…</p></div>' +
+      '<div class="card"><form id="scanForm" class="row"><input id="scanInput" class="grow1" placeholder="或輸入編號" autocomplete="off" autocapitalize="characters">' +
+      '<button class="primary" type="submit">盤點</button></form></div>';
+    $('#scanForm').onsubmit = (ev) => { ev.preventDefault(); open($('#scanInput').value, true); };
+    startScanner($('#scanVideo'), $('#scanMsg'), onScan);
+  };
+
+  // ----- 掃描器快速 -----
+  const needPhoto = (row) => requiredPhotoCount(type, row, invPhotoOn()) > 0;
+  const flush = async () => {
+    clearTimeout(hw.timer);
+    if (hw.sending || !hw.pending.length) return;
+    hw.sending = true;
+    const group = hw.pending.filter((x) => x.result === hw.pending[0].result).slice(0, 15);
+    try {
+      const r = await api('inventory.markMany', { batchId: id, type, keys: group.map((x) => x.key), result: group[0].result }, { quiet: true });
+      const skipped = {};
+      r.skipped.forEach((s) => { skipped[s.key] = s.reason; });
+      group.forEach((x) => {
+        // 之前送過（斷線重送、上次沒收到回應）：伺服器已經有了，照樣算成功
+        const again = skipped[x.key] === (x.photo ? '待補照片' : '已盤');
+        if (skipped[x.key] && !again) { x.status = '跳過：' + skipped[x.key]; return; }
+        x.status = x.photo ? '待補照片' : '已盤';
+        latest[x.key] = { '狀態': x.photo ? RESULT_NEED_PHOTO : RESULT_VALID, '結果': x.result };
+      });
+      hw.pending = hw.pending.filter((x) => group.indexOf(x) === -1);
+      if (state.assets) delete state.assets[type];
+    } catch (e) {
+      if (['NETWORK', 'TIMEOUT', 'INTERNAL', 'LOCK_TIMEOUT'].indexOf(e.code) === -1) {
+        // 批次已結束、沒有權限等：重送也不會成功
+        group.forEach((x) => { x.status = '沒送出：' + e.message; });
+        hw.pending = hw.pending.filter((x) => group.indexOf(x) === -1);
+        if (seq === state.viewSeq) toast(e.message, true);
+      } else {
+        group.forEach((x) => { x.status = '待重送'; });
+        if (seq === state.viewSeq) toast('沒送到（' + e.message + '），5 秒後重送', true);
+        hw.retry = true;
+      }
+    }
+    hw.sending = false;
+    savePending();
+    drawList();
+    if (hw.pending.length) hw.timer = setTimeout(flush, hw.retry ? 5000 : 0);
+    hw.retry = false;
+  };
+  const hwScan = async (text) => {
+    const msg = $('#hwMsg');
+    const raw = String(text || '').trim();
+    if (!raw) return;
+    if (/[㄀-ㄯˇˊˋ˙]/.test(raw)) {
+      beep(false);
+      msg.innerHTML = '<span style="color:var(--bad)">✖ 掃到注音符號：請把輸入法切成英文再掃</span>';
+      return;
+    }
+    const { p, row } = await resolveScan(raw);
+    if (!row) { beep(false); msg.innerHTML = '<span style="color:var(--bad)">✖ ' + esc(notFound(p, false)) + '：' + esc(raw.slice(0, 60)) + '</span>'; return; }
+    const key = assetKey(type, row);
+    const name = assetName(type, row);
+    const code = codeOf(row, key);
+    if (hw.log.some((x) => x.key === key && !/^跳過/.test(x.status))) { beep(false); msg.innerHTML = '<span style="color:var(--warn)">⚠ 剛剛掃過：' + esc(name) + '（' + esc(code) + '）</span>'; return; }
+    const st = inventoryState(latest[key]);
+    if (st === '已盤' || st === '待核可' || st === '待補照片' || localInvState(id, type, key)) {
+      beep(false);
+      msg.innerHTML = '<span style="color:var(--warn)">⚠ 本批次' + esc(st || '已盤（待上傳）') + '：' + esc(name) + '（' + esc(code) + '）。要改結果請用相機逐件。</span>';
+      return;
+    }
+    const x = { key, name, code, result: $('#hwResult').value, status: '送出中', photo: needPhoto(row), note: scope[key] ? '' : '範圍外' };
+    hw.log.push(x);
+    hw.pending.push(x);
+    savePending();
+    beep(true);
+    msg.innerHTML = '<span style="color:var(--ok)">✔ ' + esc(name) + '（' + esc(code) + '）' + (x.photo ? '・照片之後補' : '') + '</span>';
+    drawList();
+    clearTimeout(hw.timer);
+    hw.timer = setTimeout(flush, hw.pending.length >= 15 ? 0 : 1500);
+  };
+  const renderHw = () => {
+    stopScanner();
+    const anyPhoto = type === 'FIXED' || invPhotoOn();
+    const results = INVENTORY_RESULTS[type].filter((r) => r !== '數量不符');
+    $('#bsBody').innerHTML = '<div class="card"><form id="hwForm"><label for="hwInput">掃描器輸入（游標要在這一格）</label>' +
+      '<input id="hwInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="掃貼紙…" style="font-size:1.2em">' +
+      '<p class="meta" id="hwMsg" style="margin:8px 0 0"></p></form>' +
+      '<label for="hwResult">接下來掃到的結果</label><select id="hwResult">' + results.map((r) => '<option>' + r + '</option>').join('') + '</select>' +
+      '<p class="meta muted" style="margin:8px 0 0">' + (type === 'FIXED' ? '掃到記為「已勾選・待補照片」，補齊三張照片才算已盤：之後到批次頁「到電腦補照片」或逐件補。'
+        : anyPhoto ? '目前設定要拍照：掃到記為「已勾選・待補照片」，補照片後才算已盤。'
+          : '掃到直接算已盤（不拍照）' + (type === 'CUSTODY' ? '，實際數量照帳面；數量不符請用相機逐件填數量。' : '；連結固定資產的仍記待補照片。')) +
+      '掃描器要設成掃完按 Enter，電腦輸入法要切成英文。</p></div>';
+    const input = $('#hwInput');
+    $('#hwForm').onsubmit = (ev) => { ev.preventDefault(); const v = input.value; input.value = ''; hwScan(v); };
+    input.addEventListener('compositionstart', () => { $('#hwMsg').innerHTML = '<span style="color:var(--bad)">✖ 注音輸入法開著：請切成英文再掃</span>'; });
+    input.addEventListener('blur', () => { if (mode === 'hw' && !$('#dialog').open) $('#hwMsg').innerHTML = '<span style="color:var(--warn)">⚠ 游標離開掃描格，掃描器打字會跑到別處；點一下上面那格（或直接掃，會自動帶回）</span>'; });
+    input.addEventListener('focus', () => { if (/游標離開/.test($('#hwMsg').textContent)) $('#hwMsg').textContent = ''; });
+    input.focus();
+  };
+  // 掃描器模式：焦點不在文字欄時（按過按鈕、捲動過）掃描器打的字也接回掃描格，Enter 不會誤按到按鈕
+  const onKey = (e) => {
+    if (seq !== state.viewSeq) { document.removeEventListener('keydown', onKey, true); return; }
+    if (mode !== 'hw' || $('#dialog').open || e.ctrlKey || e.metaKey || e.altKey) return;
+    const a = document.activeElement;
+    if (a && (a.id === 'hwInput' || (a.matches('input, textarea') && a.type !== 'checkbox' && a.type !== 'radio'))) return;
+    if (e.key.length !== 1 && e.key !== 'Enter') return;
+    const input = $('#hwInput');
+    if (!input) return;
+    e.preventDefault();
+    input.focus();
+    if (e.key === 'Enter') $('#hwForm').requestSubmit();
+    else input.value += e.key;
+  };
+  document.addEventListener('keydown', onKey, true);
+
+  const setMode = (m) => {
+    mode = m;
+    try { localStorage.setItem('invScanMode', m); } catch (e) { /* 不能存就算了 */ }
+    view.querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('on', x.dataset.mode === m));
+    if (m === 'hw') renderHw(); else renderCam();
+    drawList();
+  };
+  view.querySelectorAll('[data-mode]').forEach((x) => { x.onclick = () => { if (mode !== x.dataset.mode) setMode(x.dataset.mode); }; });
+
+  // 上次沒送到的（關掉分頁、斷線）接著送
+  let left = [];
+  try { left = JSON.parse(localStorage.getItem(pendKey) || '[]'); } catch (e) { left = []; }
+  left.forEach((s) => {
+    const row = rows.find((r) => assetKey(type, r) === s.key);
+    if (!row || ['已盤', '待核可', '待補照片'].indexOf(inventoryState(latest[s.key])) !== -1) return;
+    const x = { key: s.key, name: assetName(type, row), code: codeOf(row, s.key), result: s.result, status: '送出中', photo: needPhoto(row), note: '上次沒送到' };
+    hw.log.push(x);
+    hw.pending.push(x);
+  });
+  if (left.length) savePending();
+  setMode(mode);
+  if (hw.pending.length) { if (mode !== 'hw') setMode('hw'); flush(); }
+}
+
+let beepCtx = null;
+
+/** 掃描器模式的提示音：成功短高音，失敗低音＋震動（手機）。 */
+function beep(ok) {
+  try {
+    beepCtx = beepCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = beepCtx.createOscillator();
+    const g = beepCtx.createGain();
+    o.type = ok ? 'sine' : 'square';
+    o.frequency.value = ok ? 1320 : 260;
+    g.gain.value = 0.08;
+    o.connect(g);
+    g.connect(beepCtx.destination);
+    o.start();
+    o.stop(beepCtx.currentTime + (ok ? 0.08 : 0.35));
+  } catch (e) { /* 沒聲音也能用 */ }
+  if (!ok && navigator.vibrate) navigator.vibrate([60, 60, 60]);
 }
 
 /** 看幾張照片（盤點結果用）。 */
@@ -2696,6 +2898,7 @@ function inventoryDialog(type, row, batches, done, opts) {
   const form = $('#dialogForm');
   const own = batches.filter((b) => b['類型'] === type);
   const slots = inventoryPhotoSlots(type, row);
+  const need = requiredPhotoCount(type, row, invPhotoOn()); // 0：照片選填（設定「盤點照片」不要）
   const key = assetKey(type, row);
   const label = assetName(type, row) + '（' + (type === 'CUSTODY' ? row['材料編號'] : type === 'ITEM' ? (row['系所編號'] || key) : key) + '）';
   const draftId = state.me.email + '|' + type + '|' + key;
@@ -2708,6 +2911,7 @@ function inventoryDialog(type, row, batches, done, opts) {
       : own.length ? '<div class="meta">批次：' + esc(own[0]['名稱']) + '<input id="iBatch" type="hidden" value="' + esc(own[0]['批次編號']) + '"></div>'
         : '<p>沒有這個類型的進行中批次。</p>') +
     '<div id="iLocal" class="meta"></div>' +
+    (need ? '' : '<div class="meta muted">照片選填（系統設定：' + esc(ASSET_TYPES[type].label) + '盤點不用拍照）</div>') +
     '<div class="slots">' + slots.map((name, i) => '<div class="slot" data-i="' + i + '"><div class="slot-img"><span class="muted">' + esc(name) + '</span></div>' +
       '<div class="row"><button type="button" class="small primary" data-cam="' + i + '">📷</button><button type="button" class="small" data-lib="' + i + '">🖼</button></div>' +
       '<div class="meta slot-msg"></div></div>').join('') + '</div>' +
@@ -2729,7 +2933,7 @@ function inventoryDialog(type, row, batches, done, opts) {
   const fields = () => ({ batchId: $('#iBatch') ? $('#iBatch').value : '', result: $('#iResult').value, quantity: $('#iQty') ? $('#iQty').value : '',
     location: $('#iLoc').value, note: $('#iNote').value, shortReason: $('#iShort').value });
   const count = () => photos.filter(Boolean).length;
-  const refreshShort = () => { $('#iShortBox').hidden = !(count() > 0 && count() < slots.length); };
+  const refreshShort = () => { $('#iShortBox').hidden = !(need && count() > 0 && count() < need); };
   const showPhoto = (i) => {
     const slot = form.querySelector('.slot[data-i="' + i + '"]');
     const img = slot.querySelector('.slot-img');
@@ -2822,9 +3026,9 @@ function inventoryDialog(type, row, batches, done, opts) {
   };
   $('#iSave').onclick = async (ev) => {
     const f = fields();
-    const input = { result: f.result, photoCount: count(), quantity: f.quantity, shortReason: f.shortReason };
+    const input = { result: f.result, photoCount: count(), quantity: f.quantity, shortReason: f.shortReason, photoOn: invPhotoOn() };
     const err = validateInventoryInput(type, row, input);
-    if (err) { toast(err, true); if (count() && count() < slots.length) $('#iShort').focus(); return; }
+    if (err) { toast(err, true); if (count() && count() < need) $('#iShort').focus(); return; }
     const batch = own.find((b) => b['批次編號'] === f.batchId);
     const item = {
       submitId: newSubmitId(), owner: state.me.email, createdAt: new Date().toISOString(), at: localTimeText(new Date()),
@@ -3152,7 +3356,7 @@ async function viewPhotoBench(view, params) {
     tray.forEach((p) => { byId[p.id] = p; });
     const photos = [];
     a.forEach((pid, i) => { const p = byId[pid]; if (p) photos.push({ slot: i, blob: p.blob, takenAt: p.takenAt, originalName: p.name }); });
-    const err = validateInventoryInput(type, r, { result: f.result, photoCount: photos.length, quantity: f.quantity, shortReason: f.shortReason });
+    const err = validateInventoryInput(type, r, { result: f.result, photoCount: photos.length, quantity: f.quantity, shortReason: f.shortReason, photoOn: invPhotoOn() });
     if (err) { if (!quiet) toast(assetName(type, r) + '：' + err, true); return false; }
     const item = {
       submitId: newSubmitId(), owner, createdAt: new Date().toISOString(), at: localTimeText(new Date()),
