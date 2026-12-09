@@ -44,6 +44,7 @@ var IMPORT_TEMPLATES = {
       { name: '單位', kind: 'code', example: 'PC' },
       { name: '帳面數量', kind: 'number', required: true, example: '12', aliases: ['保管量', '數量'] },
       { name: '來源最後異動日', kind: 'date', example: '20250319', note: 'YYYYMMDD', aliases: ['最後異動日'] },
+      { name: '備註', kind: 'text', example: '', note: '選填；檔案有這欄才會更新（例：歸屬待定）。學校 PDF 轉出的檔案沒有這欄' },
     ],
   },
 };

@@ -66,7 +66,7 @@ class ApiError extends Error {
 }
 
 /** 只讀取的動作；其他動作（寫入）送出前清掉畫面快取。 */
-const READ_ACTIONS = new Set(['version', 'whoami', 'system.resetPreview', 'batch', 'clearance.data', 'case.get', 'case.file', 'renew.info', 'renew.file', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list',
+const READ_ACTIONS = new Set(['version', 'whoami', 'system.resetPreview', 'batch', 'clearance.data', 'case.get', 'case.file', 'renew.info', 'renew.file', 'wait.list', 'l02.data', 'l02.output', 'l02.file', 'fixed.file', 'temp.list', 'temp.get', 'temp.file', 'public.list', 'public.get', 'public.photo', 'my.assets', 'admin.list', 'unit.list', 'room.list', 'room.counts', 'room.spot',
   'asset.list', 'asset.get', 'photo.list', 'photo.get', 'fixed.records', 'managed.overview', 'selfcheck.data', 'loan.list', 'loan.get',
   'loan.reminders', 'loan.lookup', 'loan.find', 'loan.scan', 'case.list', 'inventory.batches', 'inventory.batch', 'inventory.active', 'log.query',
   'system.status', 'system.alerts', 'handover.status', 'handover.preview', 'handover.download', 'import.current']);
@@ -333,9 +333,13 @@ function routeFromQr() {
     history.replaceState(null, '', location.pathname + (loan.type === 'TEMP' ? '#/temp/' : '#/renew/') + encodeURIComponent(loan.key));
     return;
   }
+  const room = location.search.match(/^\?(R\d{3,})$/i);
+  if (room) { history.replaceState(null, '', location.pathname + '#/room/' + room[1].toUpperCase()); return; }
   const m = location.search.match(/^\?([FCI])(.+)$/);
   if (!m) return;
-  history.replaceState(null, '', location.pathname + '#/asset/' + m[1] + '/' + encodeURIComponent(decodeURIComponent(m[2])));
+  // 保管品件貼紙 ?C000123.045：開那筆保管品（流水號只在依房間點數用）
+  const key = m[1] === 'C' ? splitPiece(decodeURIComponent(m[2])).key : decodeURIComponent(m[2]);
+  history.replaceState(null, '', location.pathname + '#/asset/' + m[1] + '/' + encodeURIComponent(key));
 }
 
 const routes = [
@@ -352,6 +356,7 @@ const routes = [
   { re: /^#\/inventory$/, view: viewInventory, perm: 'inventory.record' },
   { re: /^#\/inventory\/([^/]+)$/, view: viewBatch, perm: 'inventory.record' },
   { re: /^#\/inventory\/([^/]+)\/scan$/, view: viewBatchScan, perm: 'inventory.record' },
+  { re: /^#\/inventory\/([^/]+)\/rooms(?:\/(R\d{3,}))?$/, view: viewRoomCount, perm: 'inventory.record' },
   { re: /^#\/inventory\/([^/]+)\/photos$/, view: viewPhotoBench, perm: 'inventory.record' },
   { re: /^#\/cases$/, view: viewCases, perm: 'case.open' },
   { re: /^#\/clearance$/, view: viewClearance, perm: 'clearance.view' },
@@ -380,6 +385,9 @@ const routes = [
   { re: /^#\/import$/, view: viewImport, perm: 'asset.import' },
   { re: /^#\/assets$/, view: viewAssets, perm: 'asset.view' },
   { re: /^#\/fixedlabels$/, view: viewFixedLabels, perm: 'asset.view' },
+  { re: /^#\/rooms$/, view: viewRooms, perm: 'asset.view' },
+  { re: /^#\/room\/(R\d{3,})$/, view: viewRoom, perm: 'asset.view' },
+  { re: /^#\/room\/(R\d{3,})\/spot$/, view: viewRoomSpot, perm: 'inventory.record' },
   { re: /^#\/units$/, view: viewUnits, perm: 'asset.view' },
   { re: /^#\/more$/, view: viewMore },
 ];
@@ -461,6 +469,7 @@ const MENU = [
   { href: '#/public', title: '可借設備', sub: '訪客看到的畫面', icon: 'box', group: 'docs', show: (me) => can(me.role, 'asset.view') },
   { href: '#/admins', title: '帳號', sub: 'Super、Admin、User', icon: 'users', group: 'settings', show: (me) => can(me.role, 'admin.manage') },
   { href: '#/admins', title: 'User 帳號', sub: '綁定保管人代號', icon: 'users', group: 'settings', show: (me) => me.role === ROLE_ADMIN },
+  { href: '#/rooms', title: '房間', sub: '房間清單、門口房間 QR（依房間點數）', icon: 'org', group: 'settings', show: (me) => can(me.role, 'asset.view') },
   { href: '#/units', title: '保管單位', sub: '單位、主管職稱（申請單簽名格）', icon: 'org', group: 'settings', show: (me) => can(me.role, 'admin.manage') },
   { href: '#/system', title: '系統維運', sub: '備份、NAS、容量、清理、遮蔽', icon: 'gear', group: 'settings', show: (me) => can(me.role, 'system.manage') },
   { href: '#/temp', title: '臨時借用（已停用）', sub: '查舊單、重新啟用', icon: 'doc', group: 'settings', show: (me) => can(me.role, 'system.manage') && me.temp === false },
@@ -1167,6 +1176,7 @@ function gotoQr(text, manual) {
     location.hash = (p.type === 'TEMP' ? '#/temp/' : '#/renew/') + encodeURIComponent(p.key);
     return true;
   }
+  if (p.type === 'ROOM') { location.hash = '#/room/' + p.key; return true; }
   location.hash = '#/asset/' + ASSET_TYPES[p.type].qr + '/' + encodeURIComponent(p.key);
   return true;
 }
@@ -1298,7 +1308,7 @@ async function startScanner(video, msg, onText) {
 // 輸入法要切成英文：注音開著時字會被組字吃掉，這裡沒辦法補救，只在掃描格提示。
 
 const SCAN_KEY_GAP_MS = 60;
-const QR_URL_RE = /^https?:\/\/\S*\?[FCIL]\S+$/i;
+const QR_URL_RE = /^https?:\/\/\S*\?[FCILR]\S+$/i;
 
 function isTextField(el) {
   if (!el) return false;
@@ -1933,7 +1943,8 @@ function drawAssetResults(type, data, ui) {
     (canEdit ? '，已勾選 <strong id="selCount">' + ui.selected.size + '</strong> 筆' : '') + '</span>' +
     '<span class="row">' + (canEdit ? '<button type="button" id="selAll">全選篩選結果</button><button type="button" id="selNone">清除勾選</button>' : '') +
     '<button type="button" id="lLabels" title="勾選的；沒勾選就是目前篩選結果">匯出貼紙 Excel</button>' +
-    (type === 'FIXED' ? '<button type="button" id="lFixedLabels" title="學校貼紙內容＋QR，A4 標籤紙；勾選的，沒勾選就是目前篩選結果">列印合併貼紙</button>' : '') + '</span>' +
+    (type === 'FIXED' ? '<button type="button" id="lFixedLabels" title="學校貼紙內容＋QR，A4 標籤紙；勾選的，沒勾選就是目前篩選結果">列印合併貼紙</button>' : '') +
+    (type === 'CUSTODY' ? '<button type="button" id="lPieceLabels" title="每件一張、QR 帶流水號（依房間點數用）；勾選的，沒勾選就是目前篩選結果">匯出件貼紙 Excel</button>' : '') + '</span>' +
     '</div><div class="card"><ul class="list">' + (items || '<li class="muted">沒有符合的資料</li>') + '</ul>' +
     (list.length > ui.shown ? '<div class="center" style="margin-top:8px"><button type="button" id="lMore">再顯示 ' +
       Math.min(LIST_PAGE, list.length - ui.shown) + ' 筆（還有 ' + (list.length - ui.shown) + '）</button></div>' : '') + '</div>' +
@@ -1948,6 +1959,7 @@ function drawAssetResults(type, data, ui) {
     : list);
   $('#lLabels').onclick = () => exportLabels(type, data, chosen());
   if ($('#lFixedLabels')) $('#lFixedLabels').onclick = () => { state.fixedLabelRows = chosen(); location.hash = '#/fixedlabels'; };
+  if ($('#lPieceLabels')) $('#lPieceLabels').onclick = () => exportPieceLabels(chosen());
   if (!canEdit) return;
   const versions = {};
   data.rows.forEach((r) => { versions[importRowKey(type, r)] = r['版本']; });
@@ -2571,6 +2583,7 @@ async function viewBatch(view, params) {
       (isSuper ? '<div class="row" style="margin-top:8px"><button type="button" id="bRestore">還原</button><button type="button" id="bPurge">永久刪除</button></div>' : '') + '</div>' : '') +
     '<div class="card"><div class="row spread"><strong>進度 ' + st.done + '／' + st.total + '（' + pct + '%）' + (queued.length ? '，另 ' + queued.length + ' 件待上傳' : '') + '</strong>' +
     '<span class="row">' + (active ? '<a class="btn primary" href="#/inventory/' + encodeURIComponent(id) + '/scan">連續掃描盤點</a>' +
+      (type === 'CUSTODY' ? '<a class="btn" href="#/inventory/' + encodeURIComponent(id) + '/rooms">依房間點數</a>' : '') +
       '<a class="btn" href="#/inventory/' + encodeURIComponent(id) + '/photos">電腦補照片</a><button type="button" id="bClose">結束批次</button>' : '') +
     (type === 'FIXED' && !voided ? '<a class="btn" href="#/selfcheck/' + encodeURIComponent(id) + '">盤點資料表</a>' : '') +
     (isSuper && !voided ? '<button type="button" id="bVoid">作廢（測試批次）</button>' : '') + '</span></div>' +
@@ -5793,19 +5806,10 @@ function fixedReturnDialog(rec, done) {
  */
 async function exportLabels(type, data, rows) {
   if (!rows.length) { toast('沒有要匯出的資料', true); return; }
-  if (type === 'CUSTODY' && rows.some((r) => !r['QR碼'])) {
+  if (type === 'CUSTODY') {
     // 保管品鍵太長，QR 改用 6 位數短碼；還沒有的先請後端補上
-    try {
-      await api('asset.ensureQr', {});
-      const fresh = await loadAssets(type, true);
-      const byKey = {};
-      fresh.rows.forEach((r) => { byKey[r['保管品鍵']] = r; });
-      rows = rows.map((r) => byKey[r['保管品鍵']] || r);
-      data = fresh;
-    } catch (e) {
-      toast(e.message, true);
-      return;
-    }
+    rows = await ensureCustodyQr(rows);
+    if (!rows) return;
   }
   try {
     if (!window.XLSX) await loadScript(SHEETJS_URL);
@@ -5911,6 +5915,622 @@ async function viewFixedLabels(view) {
   // 字型載入後再量，縮字才準
   if (document.fonts && document.fonts.ready) await document.fonts.ready;
   draw();
+}
+
+// ----- 房間、保管品件貼紙、依房間點數 -----
+
+/** 保管品還沒有 QR 短碼的先請後端補上；回傳換成最新資料的 rows（失敗回傳 null，已提示）。 */
+async function ensureCustodyQr(rows) {
+  if (!rows.some((r) => !r['QR碼'])) return rows;
+  try {
+    await api('asset.ensureQr', {});
+    const fresh = await loadAssets('CUSTODY', true);
+    const byKey = {};
+    fresh.rows.forEach((r) => { byKey[r['保管品鍵']] = r; });
+    return rows.map((r) => byKey[r['保管品鍵']] || r);
+  } catch (e) {
+    toast(e.message, true);
+    return null;
+  }
+}
+
+function ymdToday() {
+  const d = new Date();
+  return d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+}
+
+/** 裝置時間 yyyy-MM-dd HH:mm:ss（盤點時間；後端會擋未來時間）。 */
+function localStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+/** 文字陣列存成 Excel（每格文字格式，BarTender 讀）。 */
+async function saveTextXlsx(body, sheetName, fileName, widths) {
+  if (!window.XLSX) await loadScript(SHEETJS_URL);
+  const ws = XLSX.utils.aoa_to_sheet(body.map((r) => r.map((v) => String(v == null ? '' : v))));
+  Object.keys(ws).forEach((k) => { if (k[0] !== '!') { ws[k].t = 's'; ws[k].z = '@'; } });
+  ws['!cols'] = widths.map((w) => ({ wch: w }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  XLSX.writeFile(wb, fileName, { bookSST: true, cellStyles: true });
+}
+
+/**
+ * 保管品件貼紙（BarTender 用 Excel）：每件一張，QR 帶流水號（?C000123.045）。
+ * 欄位：QR網址、品名、材料編號、序號（045/114）、保管人。可只印某段流水號（補印用）。
+ */
+async function exportPieceLabels(rows) {
+  rows = rows.filter((r) => (parseInt(r['帳面數量'], 10) || 0) > 0);
+  if (!rows.length) { toast('沒有帳面數量大於 0 的保管品', true); return; }
+  const dlg = $('#dialog');
+  const form = $('#dialogForm');
+  const total = rows.reduce((s, r) => s + (parseInt(r['帳面數量'], 10) || 0), 0);
+  form.innerHTML = '<h2>匯出件貼紙 Excel</h2><p class="meta">' + rows.length + ' 筆保管品，依帳面數量每件一張，共 <strong id="plCount">' + total + '</strong> 張。' +
+    '貼紙 QR 帶流水號，依房間點數時每件分得開；手機一般掃描會打開那筆保管品。</p>' +
+    '<label for="plRange">流水號範圍（空白＝全部；補印用，例 1-20、45；套用到每一筆）</label><input id="plRange" autocomplete="off" placeholder="全部">' +
+    '<div id="plErr" class="meta" style="color:var(--bad)"></div>' +
+    '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button class="primary" id="plGo" value="go">匯出</button></div>';
+  const plan = () => {
+    const list = [];
+    for (const r of rows) {
+      const nums = parsePieceRange($('#plRange').value, r['帳面數量']);
+      if (!nums) return null;
+      list.push({ r, nums });
+    }
+    return list;
+  };
+  $('#plRange').oninput = () => {
+    const p = plan();
+    $('#plErr').textContent = p ? '' : '看不懂範圍，例：1-20、45';
+    $('#plCount').textContent = p ? p.reduce((s, x) => s + x.nums.length, 0) : '—';
+  };
+  $('#plGo').onclick = async (ev) => {
+    ev.preventDefault();
+    const p = plan();
+    if (!p) return;
+    const n = p.reduce((s, x) => s + x.nums.length, 0);
+    if (!n) { $('#plErr').textContent = '範圍內沒有任何一張'; return; }
+    ev.target.disabled = true;
+    const fresh = await ensureCustodyQr(p.map((x) => x.r));
+    if (!fresh) { ev.target.disabled = false; return; }
+    const qrBase = state.config.qrBase || (location.origin + '/');
+    const width = (state.config.labelNameWidths || [32])[0];
+    const body = [['QR網址', '品名', '材料編號', '序號', '保管人']];
+    fresh.forEach((r, i) => {
+      const book = parseInt(r['帳面數量'], 10) || 0;
+      p[i].nums.forEach((num) => body.push([pieceUrl(qrBase, r['QR碼'], num), fitLabelName(assetName('CUSTODY', r), width), r['材料編號'], pieceText(num, book), r['保管人姓名'] || '']));
+    });
+    try {
+      await saveTextXlsx(body, '件貼紙', '件貼紙_保管品_' + ymdToday() + '_' + n + '張.xlsx', [44, 34, 16, 12, 10]);
+      dlg.close();
+      toast('已匯出 ' + n + ' 張');
+    } catch (e) {
+      ev.target.disabled = false;
+      $('#plErr').textContent = e.message;
+    }
+  };
+  dlg.showModal();
+}
+
+async function loadRoomList() {
+  const data = await api('room.list', {});
+  state.rooms = data.rooms;
+  return data.rooms;
+}
+
+/** 房間清單：新增、修改、停用、匯入 Excel、匯出門口房間 QR 貼紙（BarTender）。 */
+async function viewRooms(view) {
+  view.innerHTML = '<h1>房間</h1><p class="muted">載入中…</p>';
+  let rooms;
+  try { rooms = await loadRoomList(); } catch (e) {
+    view.innerHTML = '<h1>房間</h1><div class="card"><p>' + esc(e.message) + '</p></div><a class="btn" href="#/more">回更多</a>';
+    return;
+  }
+  const canEdit = can(state.me.role, 'asset.edit');
+  view.innerHTML = '<h1>房間</h1><div class="card"><p class="meta muted">門口貼房間 QR，依房間點數（保管品盤點）時先掃房間再掃桌椅。' +
+    '房間代碼系統給號（R001…），印在 QR 上，建立後不改；名稱、樓層可以改，不用了就停用。</p>' +
+    (canEdit ? '<div class="row" style="flex-wrap:wrap"><button class="primary" type="button" id="rmNew">新增房間</button>' +
+      '<label class="btn" style="margin:0">匯入房間清單 Excel<input type="file" id="rmFile" accept=".xlsx,.xls" hidden></label>' +
+      '<button type="button" id="rmQr">匯出房間 QR Excel</button></div>' : '') +
+    '<div class="searchrow" style="margin-top:10px"><label class="field">' + icon('search', true) + '<input id="rmQ" type="search" placeholder="搜尋代碼、大樓、名稱" aria-label="搜尋房間"></label></div>' +
+    '<label class="radio"><input type="checkbox" id="rmOff"> 顯示停用的</label></div>' +
+    '<div class="card"><p class="meta" id="rmCount"></p><ul class="list" id="rmList"></ul></div>';
+  const shown = () => {
+    const q = $('#rmQ').value.trim().toLowerCase();
+    return rooms.filter((r) => ($('#rmOff').checked || r['狀態'] !== ROOM_INACTIVE) &&
+      (!q || (r['房間代碼'] + ' ' + roomLabel(r) + ' ' + (r['備註'] || '')).toLowerCase().indexOf(q) !== -1));
+  };
+  const draw = () => {
+    const list = shown();
+    $('#rmCount').textContent = '共 ' + list.length + ' 間' + (rooms.length !== list.length ? '（全部 ' + rooms.length + ' 間）' : '');
+    $('#rmList').innerHTML = list.map((r) => '<li><div class="row spread"><a href="#/room/' + esc(r['房間代碼']) + '"><strong><span class="code">' + esc(r['房間代碼']) + '</span> ' + esc(r['名稱']) + '</strong></a>' +
+      '<span class="row">' + (r['狀態'] === ROOM_INACTIVE ? '<span class="chip warn">停用</span>' : '') +
+      (canEdit ? '<button type="button" class="small" data-code="' + esc(r['房間代碼']) + '">修改</button>' : '') + '</span></div>' +
+      '<div class="meta">' + esc([r['大樓'], r['樓層'], r['房號']].filter(Boolean).join(' ') || '（未填大樓、樓層）') + (r['備註'] ? '｜' + esc(r['備註']) : '') + '</div></li>').join('') ||
+      '<li class="muted">' + (rooms.length ? '沒有符合的房間' : '還沒有房間。可以一間一間新增，或匯入房間清單 Excel。') + '</li>';
+    view.querySelectorAll('[data-code]').forEach((b) => { b.onclick = () => editRoom(rooms.find((r) => r['房間代碼'] === b.dataset.code), rooms, () => viewRooms(view)); });
+  };
+  $('#rmQ').oninput = draw;
+  $('#rmOff').onchange = draw;
+  draw();
+  if (!canEdit) return;
+  $('#rmNew').onclick = () => editRoom(null, rooms, () => viewRooms(view));
+  $('#rmQr').onclick = async () => {
+    const list = shown().filter((r) => r['狀態'] !== ROOM_INACTIVE);
+    if (!list.length) { toast('沒有要匯出的房間', true); return; }
+    const qrBase = state.config.qrBase || (location.origin + '/');
+    try {
+      await saveTextXlsx([['QR網址', '房間代碼', '名稱', '位置']].concat(list.map((r) => [roomUrl(qrBase, r['房間代碼']), r['房間代碼'], r['名稱'],
+        [r['大樓'], r['樓層'], r['房號']].filter(Boolean).join(' ')])), '房間QR', '房間QR_' + ymdToday() + '_' + list.length + '間.xlsx', [36, 10, 30, 24]);
+      toast('已匯出 ' + list.length + ' 間（目前搜尋結果中啟用的）');
+    } catch (e) { toast(e.message, true); }
+  };
+  $('#rmFile').onchange = async () => {
+    const file = $('#rmFile').files[0];
+    $('#rmFile').value = '';
+    if (!file) return;
+    try {
+      if (!window.XLSX) await loadScript(SHEETJS_URL);
+      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      const name = wb.SheetNames.indexOf('房間清單') !== -1 ? '房間清單' : wb.SheetNames[0];
+      const list = parseRoomSheet(XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '', raw: false }));
+      if (!list.length) { toast('「' + name + '」分頁沒有房間（要有「房間名稱」或「名稱」欄）', true); return; }
+      const known = list.filter((x) => x['房間代碼'] && rooms.some((r) => r['房間代碼'] === x['房間代碼'])).length;
+      if (!confirm('從「' + name + '」匯入 ' + list.length + ' 間：已存在的代碼或同名房間會更新（約 ' + known + ' 間），其他新增並給新代碼。\n草稿上的代碼不一定沿用，以系統給的為準。確定匯入？')) return;
+      const r = await api('room.import', { rooms: list });
+      toast('新增 ' + r.added.length + ' 間、更新 ' + r.updated.length + ' 間' + (r.errors.length ? '；' + r.errors.length + ' 列沒匯入：' + r.errors.slice(0, 3).join('；') : ''), r.errors.length > 0);
+      viewRooms(view);
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+function editRoom(r, rooms, done) {
+  const dlg = $('#dialog');
+  const form = $('#dialogForm');
+  const v = (k) => esc(r ? r[k] || '' : '');
+  form.innerHTML = '<h2>' + (r ? '修改 ' + esc(r['房間代碼']) : '新增房間') + '</h2>' +
+    '<label for="rmName">名稱</label><input id="rmName" maxlength="50" value="' + v('名稱') + '" placeholder="例：資訊技術辦公室、AI電腦教室">' +
+    '<label for="rmBld">大樓</label><input id="rmBld" maxlength="30" value="' + v('大樓') + '" placeholder="例：管理大樓" list="rmBlds">' +
+    '<datalist id="rmBlds">' + uniqValues(rooms.map((x) => x['大樓'])).map((x) => '<option value="' + esc(x) + '">').join('') + '</datalist>' +
+    '<label for="rmFloor">樓層</label><input id="rmFloor" maxlength="10" value="' + v('樓層') + '" placeholder="例：14F">' +
+    '<label for="rmNo">房號</label><input id="rmNo" maxlength="20" value="' + v('房號') + '" placeholder="例：B1420">' +
+    '<label for="rmNote">備註</label><input id="rmNote" maxlength="200" value="' + v('備註') + '">' +
+    '<label for="rmState">狀態</label><select id="rmState">' + ROOM_STATES.map((x) => '<option' + ((r ? r['狀態'] : ROOM_ACTIVE) === x ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>' +
+    '<div id="rmErr" class="meta" style="color:var(--bad)"></div>' +
+    '<div class="row" style="margin-top:14px;justify-content:flex-end"><button value="cancel" formnovalidate>取消</button><button class="primary" id="rmSave" value="save">儲存</button></div>';
+  $('#rmSave').onclick = async (ev) => {
+    ev.preventDefault();
+    const room = { 名稱: $('#rmName').value, 大樓: $('#rmBld').value, 樓層: $('#rmFloor').value, 房號: $('#rmNo').value, 備註: $('#rmNote').value, 狀態: $('#rmState').value };
+    const check = validateRoom(room, rooms, r ? r['房間代碼'] : '');
+    if (!check.ok) { $('#rmErr').innerHTML = check.errors.map(esc).join('<br>'); return; }
+    ev.target.disabled = true;
+    try {
+      const saved = await api('room.save', { room, code: r ? r['房間代碼'] : '', version: r ? r['版本'] : '' });
+      dlg.close();
+      toast(r ? '已儲存' : '已新增 ' + saved['房間代碼']);
+      done();
+    } catch (e) {
+      ev.target.disabled = false;
+      $('#rmErr').textContent = e.message;
+    }
+  };
+  dlg.showModal();
+}
+
+function uniqValues(list) {
+  return list.map((x) => String(x || '').trim()).filter((x, i, a) => x && a.indexOf(x) === i).sort();
+}
+
+/** 掃門口房間 QR 打開：房間資訊；有進行中的保管品批次時可直接到這間點數。 */
+async function viewRoom(view, params) {
+  const code = params[0];
+  view.innerHTML = '<h1>房間 ' + esc(code) + '</h1><p class="muted">載入中…</p>';
+  let rooms, batches = [];
+  try {
+    rooms = await loadRoomList();
+    if (can(state.me.role, 'inventory.record')) batches = (await api('inventory.batches', {})).batches || [];
+  } catch (e) {
+    view.innerHTML = '<h1>房間 ' + esc(code) + '</h1><div class="card"><p>' + esc(e.message) + '</p></div>';
+    return;
+  }
+  const r = rooms.find((x) => x['房間代碼'] === code);
+  if (!r) {
+    view.innerHTML = '<h1>房間 ' + esc(code) + '</h1><div class="card"><p>找不到這個房間（可能還沒建立）。</p><a class="btn" href="#/rooms">房間清單</a></div>';
+    return;
+  }
+  const custodyBatches = batches.filter((b) => b['類型'] === 'CUSTODY' && isBatchActive(b));
+  view.innerHTML = '<h1>' + esc(r['名稱']) + '</h1><div class="card"><table class="kv">' +
+    '<tr><th>房間代碼</th><td><span class="code">' + esc(r['房間代碼']) + '</span>' + (r['狀態'] === ROOM_INACTIVE ? ' <span class="chip warn">停用</span>' : '') + '</td></tr>' +
+    '<tr><th>位置</th><td>' + esc([r['大樓'], r['樓層'], r['房號']].filter(Boolean).join(' ') || '—') + '</td></tr>' +
+    (r['備註'] ? '<tr><th>備註</th><td>' + esc(r['備註']) + '</td></tr>' : '') + '</table></div>' +
+    (can(state.me.role, 'inventory.record') && r['狀態'] !== ROOM_INACTIVE ? '<div class="card"><h2>隨手盤</h2><p class="meta muted">平常隨時掃一輪這間的件貼紙，和上次記錄比對（還在、搬進來、沒掃到）；只更新位置，不算正式盤點。</p>' +
+      '<a class="btn primary" href="#/room/' + esc(code) + '/spot">隨手盤這間</a></div>' : '') +
+    (custodyBatches.length ? '<div class="card"><h2>在這間點數</h2><div class="row" style="flex-wrap:wrap">' + custodyBatches.map((b) =>
+      '<a class="btn primary" href="#/inventory/' + encodeURIComponent(b['批次編號']) + '/rooms/' + esc(code) + '">' + esc(b['名稱']) + '</a>').join('') + '</div></div>'
+      : can(state.me.role, 'inventory.record') ? '<div class="card"><p class="meta muted">目前沒有進行中的保管品盤點批次。到「盤點」建立保管品批次後，就能在這裡點數。</p></div>' : '') +
+    '<a class="btn" href="#/rooms">房間清單</a>';
+}
+
+/**
+ * 隨手盤（不必有盤點批次）：在某間掃一輪件貼紙，和每件最後一次被掃到的房間比對。
+ * 還在／搬進來（原在哪）／新的（沒掃過）；按「這間掃完了」才列出上次在這間、這次沒掃到的（待確認，不算遺失）。
+ * 掃到的件記成「隨手盤」紀錄，只更新最後所在房間，不寫盤點結果、不改帳。
+ */
+async function viewRoomSpot(view, params) {
+  const code = params[0];
+  view.innerHTML = '<h1>隨手盤</h1><p class="muted">載入中…</p>';
+  const seq = state.viewSeq;
+  let data, assets;
+  try {
+    data = await api('room.spot', {});
+    assets = await loadAssets('CUSTODY');
+  } catch (e) {
+    view.innerHTML = '<h1>隨手盤</h1><div class="card"><p>' + esc(e.message) + '</p></div><a class="btn" href="#/room/' + esc(code) + '">回房間</a>';
+    return;
+  }
+  if (seq !== state.viewSeq) return;
+  const roomBy = {};
+  data.rooms.forEach((r) => { roomBy[r['房間代碼']] = r; });
+  const room = roomBy[code];
+  if (!room) { view.innerHTML = '<h1>隨手盤</h1><div class="card"><p>找不到房間 ' + esc(code) + '。</p></div><a class="btn" href="#/rooms">房間清單</a>'; return; }
+  const rows = assets.rows;
+  const rowBy = {};
+  rows.forEach((r) => { rowBy[r['保管品鍵']] = r; });
+  const lastSeen = {};
+  data.lastSeen.forEach((x) => { lastSeen[x.key + '#' + x.piece] = x; });
+  const expected = Object.keys(lastSeen).filter((k) => lastSeen[k].room === code).length;
+  const scanned = []; // { id, key, piece }
+  let pending = [];
+  let done = false;
+  let sending = false;
+  let timer = null;
+  let cam = false;
+  const roomName = (c) => roomBy[c] ? roomBy[c]['名稱'] : c;
+  const nameOf = (k) => rowBy[k] ? assetName('CUSTODY', rowBy[k]) : k;
+  const bookOf = (k) => rowBy[k] ? parseInt(rowBy[k]['帳面數量'], 10) || 0 : 0;
+  const tag = (x) => nameOf(x.key) + ' ' + pieceText(x.piece, Math.max(bookOf(x.key), x.piece));
+
+  view.innerHTML = '<h1>隨手盤：' + esc(room['名稱']) + '</h1>' +
+    '<div class="card"><p class="meta muted">' + esc(roomLabel(room)) + '｜上次記錄在這間的有 <strong>' + expected + '</strong> 件。' +
+    '掃這間的件貼紙，和每件最後一次被掃到的房間比對；只更新位置，不算正式盤點。</p>' +
+    '<form id="spForm"><input id="spInput" data-scan autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="掃件貼紙…（換房間就掃那間的房間 QR）" style="font-size:1.2em"></form>' +
+    '<p class="meta" id="spMsg" style="margin:8px 0 0"></p>' +
+    '<div class="row" style="margin-top:8px;flex-wrap:wrap"><button type="button" id="spCam">📷 相機</button><button type="button" id="spUndo">取消上一筆</button>' +
+    '<button type="button" class="primary" id="spDone">這間掃完了</button><span class="meta" id="spQueue"></span></div>' +
+    '<div id="spCamBox" hidden><div class="scanbox" style="margin-top:8px"><video id="spVideo" playsinline muted autoplay></video><div class="scanframe"></div></div><p class="meta muted" id="spCamMsg"></p></div></div>' +
+    '<div class="card"><h2 id="spHead">比對</h2><div id="spResult"></div></div>' +
+    '<a class="btn" href="#/room/' + esc(code) + '">回房間</a>';
+
+  const say = (ok, text) => {
+    $('#spMsg').innerHTML = '<span style="color:var(' + (ok === true ? '--ok' : ok === false ? '--bad' : '--warn') + ')">' + (ok === true ? '✔ ' : ok === false ? '✖ ' : '⚠ ') + esc(text) + '</span>';
+  };
+  const group = (title, list, tone, extra) => {
+    if (!list.length) return '';
+    const by = {};
+    list.forEach((x) => { (by[x.key] = by[x.key] || []).push(x); });
+    return '<h3 style="margin:12px 0 4px">' + title + ' <span class="chip ' + tone + '">' + list.length + '</span></h3><ul class="list">' +
+      Object.keys(by).map((k) => '<li><strong>' + esc(nameOf(k)) + '</strong><div class="meta">' + esc(rowBy[k] ? rowBy[k]['材料編號'] : k) + '｜' +
+        esc(by[k].map((x) => pieceText(x.piece, Math.max(bookOf(k), x.piece)).split('/')[0] + (extra ? extra(x) : '')).join('、')) + '</div></li>').join('') + '</ul>';
+  };
+  const draw = () => {
+    if (seq !== state.viewSeq) return;
+    const c = spotCompare(lastSeen, code, scanned);
+    $('#spHead').textContent = '比對：這次掃到 ' + scanned.length + ' 件' + (done ? '（已掃完）' : '');
+    $('#spResult').innerHTML = (group('搬進來（上次在別間）', c.moved, 'warn', (x) => '←' + roomName(x.from)) +
+      group('新的（之前沒掃過）', c.unknown, '', null) + group('還在', c.stay, 'ok', null) +
+      (done ? group('沒掃到（上次在這間，待確認：可能搬走或漏掃）', c.missing, 'bad', null) || '<p class="meta" style="color:var(--ok)">上次在這間的都掃到了。</p>'
+        : (expected ? '<p class="meta muted">掃完按「這間掃完了」，才會列出上次在這間、這次沒掃到的（還有 ' + c.missing.length + ' 件）。</p>' : ''))) ||
+      '<p class="muted">掃一張件貼紙開始。</p>';
+    $('#spQueue').textContent = pending.length ? '待送出 ' + pending.length + (sending ? '（送出中…）' : '') : '';
+  };
+  const flush = async () => {
+    clearTimeout(timer);
+    if (sending || !pending.length) return;
+    sending = true;
+    const batch = pending.slice(0, 50);
+    let retry = false;
+    try {
+      const r = await api('room.scan', { batchId: SPOT_BATCH, entries: batch }, { quiet: true });
+      const fin = {};
+      r.saved.forEach((x) => { fin[x] = true; });
+      r.skipped.forEach((x) => { fin[x.id] = true; });
+      pending = pending.filter((e) => !fin[e.id]);
+      if (r.skipped.length && seq === state.viewSeq) toast('有 ' + r.skipped.length + ' 筆沒存：' + r.skipped[0].reason, true);
+    } catch (e) {
+      if (['NETWORK', 'TIMEOUT', 'INTERNAL', 'LOCK_TIMEOUT'].indexOf(e.code) === -1) { pending = pending.filter((x) => batch.indexOf(x) === -1); toast('沒送出：' + e.message, true); } else { retry = true; toast('沒送到，5 秒後重送', true); }
+    }
+    sending = false;
+    draw();
+    if (pending.length && seq === state.viewSeq) timer = setTimeout(flush, retry ? 5000 : 0);
+  };
+  const handle = (text) => {
+    const raw = String(text || '').trim();
+    if (!raw) return;
+    if (/[㄀-ㄯˇˊˋ˙]/.test(raw)) { beep(false); say(false, '掃到注音符號：請把輸入法切成英文再掃'); return; }
+    const p = parseQrText(raw);
+    if (p && p.type === 'ROOM') {
+      if (p.key === code) { beep(true); say(true, '就是這間'); return; }
+      if (pending.length) flush();
+      location.hash = '#/room/' + p.key + '/spot';
+      return;
+    }
+    if (!p || p.type !== 'CUSTODY') { beep(false); say(false, '這不是件貼紙：' + raw.slice(0, 60)); return; }
+    const row = findRowByScan('CUSTODY', rows, p.key);
+    if (!row) { beep(false); say(false, '清單裡沒有這筆保管品：' + p.key); return; }
+    if (!p.piece) { beep(false); say(false, '這是整筆的貼紙（沒有流水號），隨手盤只比對件貼紙'); return; }
+    const key = row['保管品鍵'];
+    if (scanned.some((x) => x.key === key && x.piece === p.piece)) { beep(false); say(null, '剛掃過：' + tag({ key, piece: p.piece })); return; }
+    const e = { id: 'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), key, piece: p.piece, room: code, qty: 1, at: localStamp() };
+    scanned.push({ id: e.id, key, piece: p.piece });
+    pending.push(e);
+    const before = lastSeen[key + '#' + p.piece];
+    beep(true);
+    say(before && before.room !== code ? null : true, tag({ key, piece: p.piece }) + (before ? (before.room === code ? '・還在' : '・原在 ' + roomName(before.room)) : '・之前沒掃過'));
+    draw();
+    clearTimeout(timer);
+    timer = setTimeout(flush, pending.length >= 20 ? 0 : 1500);
+  };
+  const input = $('#spInput');
+  $('#spForm').onsubmit = (ev) => { ev.preventDefault(); const v = input.value; input.value = ''; handle(v); };
+  input.addEventListener('compositionstart', () => say(false, '注音輸入法開著：請切成英文再掃'));
+  $('#spCam').onclick = () => {
+    cam = !cam;
+    $('#spCamBox').hidden = !cam;
+    $('#spCam').textContent = cam ? '關閉相機' : '📷 相機';
+    if (cam) startScanner($('#spVideo'), $('#spCamMsg'), (t) => { handle(t); return true; });
+    else stopScanner();
+  };
+  $('#spUndo').onclick = async () => {
+    const last = scanned.pop();
+    if (!last) { toast('這次還沒有掃到東西', true); return; }
+    if (pending.some((e) => e.id === last.id)) pending = pending.filter((e) => e.id !== last.id);
+    else {
+      try { await api('room.undo', { batchId: SPOT_BATCH, ids: [last.id] }); } catch (e) { scanned.push(last); toast(e.message, true); return; }
+    }
+    say(null, '已取消：' + tag(last));
+    draw();
+  };
+  $('#spDone').onclick = () => { done = true; stopScanner(); cam = false; $('#spCamBox').hidden = true; $('#spCam').textContent = '📷 相機'; flush(); draw(); };
+  input.focus();
+  draw();
+}
+
+/**
+ * 依房間點數（保管品批次）：進房間掃門口房間 QR（或選房間），再掃桌椅的件貼紙。
+ * 掃到一件記一件（同一件以最後一次的房間為準）；沒貼紙的在這間手動填數量。幾件湊一批送出，沒送到的存在這台裝置。
+ * 「寫入盤點結果」把每筆的總數與各間分布寫成盤點結果（可重複，以最後一次為準）。
+ */
+async function viewRoomCount(view, params) {
+  const id = params[0];
+  view.innerHTML = '<h1>依房間點數</h1><p class="muted">載入中…</p>';
+  const seq = state.viewSeq;
+  let data, assets;
+  try {
+    data = await api('room.counts', { batchId: id });
+    assets = await loadAssets('CUSTODY');
+  } catch (e) {
+    view.innerHTML = '<h1>依房間點數</h1><div class="card"><p>' + esc(e.message) + '</p></div><a class="btn" href="#/inventory/' + encodeURIComponent(id) + '">回批次</a>';
+    return;
+  }
+  if (seq !== state.viewSeq) return;
+  const b = data.batch;
+  const active = isBatchActive(b);
+  const rooms = data.rooms.filter((r) => r['狀態'] !== ROOM_INACTIVE);
+  const roomBy = {};
+  data.rooms.forEach((r) => { roomBy[r['房間代碼']] = r; });
+  const rows = assets.rows;
+  const rowBy = {};
+  rows.forEach((r) => { rowBy[r['保管品鍵']] = r; });
+  const records = data.records.slice();
+  const pendKey = 'roomPending|' + state.me.email + '|' + id;
+  const roomKey = 'roomCurrent|' + id;
+  let pending = [];
+  try { pending = JSON.parse(localStorage.getItem(pendKey) || '[]'); } catch (e) { pending = []; }
+  let room = params[1] || '';
+  if (!room) { try { room = localStorage.getItem(roomKey) || ''; } catch (e) { room = ''; } }
+  if (!roomBy[room]) room = '';
+  const log = []; // 這次掃的：{ id, text, ok }
+  let sending = false;
+  let timer = null;
+  let cam = false;
+
+  const savePending = () => { try { localStorage.setItem(pendKey, JSON.stringify(pending)); } catch (e) { /* 只是保險 */ } };
+  const asRecord = (e, state2) => ({ 保管品鍵: e.key, 序號: e.piece ? String(e.piece) : '', 房間代碼: e.room, 數量: String(e.qty), 盤點時間: e.at, 送出編號: e.id, 狀態: '有效', _local: state2 });
+  const summary = () => roomCountSummary(records.concat(pending.map((e) => asRecord(e, true))));
+  const nameOf = (k) => rowBy[k] ? assetName('CUSTODY', rowBy[k]) : k;
+  const codeOf = (k) => rowBy[k] ? rowBy[k]['材料編號'] : '';
+  const newId = () => 'S' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+  view.innerHTML = '<h1>' + esc(b['名稱']) + '・依房間點數</h1>' +
+    (active ? '' : '<div class="card" style="border-color:var(--warn)"><strong>批次已結束，只能看結果。</strong></div>') +
+    '<div class="card"><label for="rcRoom">目前房間（掃門口房間 QR 也會切換）</label><select id="rcRoom" style="width:100%;min-width:0"><option value="">（請選房間或掃房間 QR）</option>' +
+    rooms.map((r) => '<option value="' + esc(r['房間代碼']) + '">' + esc(r['房間代碼'] + ' ' + roomLabel(r)) + '</option>').join('') + '</select>' +
+    (rooms.length ? '' : '<p class="meta" style="color:var(--warn)">還沒有房間，請先到「更多 → 房間」建立或匯入。</p>') +
+    (active ? '<form id="rcForm" style="margin-top:10px"><label for="rcInput">掃描器輸入（游標要在這一格；手機可按下方「相機」）</label>' +
+      '<input id="rcInput" data-scan autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="掃房間或桌椅貼紙…" style="font-size:1.2em"></form>' +
+      '<p class="meta" id="rcMsg" style="margin:8px 0 0"></p>' +
+      '<div class="row" style="margin-top:8px;flex-wrap:wrap"><button type="button" id="rcCam">📷 相機</button><button type="button" id="rcUndo">取消上一筆</button>' +
+      '<span class="meta" id="rcQueue"></span></div>' +
+      '<div id="rcCamBox" hidden><div class="scanbox" style="margin-top:8px"><video id="rcVideo" playsinline muted autoplay></video><div class="scanframe"></div></div>' +
+      '<p class="meta muted" id="rcCamMsg"></p></div>' : '') + '</div>' +
+    '<div class="card"><h2 id="rcHereTitle">這一間</h2><ul class="list" id="rcHere"></ul>' +
+    (active ? '<details style="margin-top:8px"><summary>沒貼紙的：手動填這間的數量</summary>' +
+      '<select id="rcManKey" style="margin-top:8px;width:100%;min-width:0"><option value="">選保管品…</option>' + rows.slice().sort((x, y) => assetName('CUSTODY', x).localeCompare(assetName('CUSTODY', y), 'zh-Hant'))
+        .map((r) => '<option value="' + esc(r['保管品鍵']) + '">' + esc(assetName('CUSTODY', r) + '｜' + r['材料編號'] + '｜' + (r['保管人姓名'] || r['保管人代號'])) + '</option>').join('') + '</select>' +
+      '<div class="row" style="margin-top:8px"><input id="rcManQty" type="number" min="0" step="1" inputmode="numeric" style="width:7em" placeholder="數量"><button type="button" id="rcManGo">記這間</button></div>' +
+      '<p class="meta muted">同一間同一筆以最後一次填的為準；填 0＝取消。掃到「整筆」的舊貼紙（沒有流水號）也會帶到這裡。</p></details>' : '') + '</div>' +
+    '<div class="card"><div class="row spread" style="flex-wrap:wrap"><h2 style="margin:0">全部</h2>' +
+    (active ? '<button type="button" class="primary" id="rcApply">寫入盤點結果</button>' : '') + '</div>' +
+    '<p class="meta muted">實際數量＝掃到的件數＋各間手動數量。寫入後每筆的盤點結果記總數與各間分布，可重複寫入（以最後一次為準）；沒點到的不寫。</p>' +
+    '<ul class="list" id="rcAll"></ul></div>' +
+    '<a class="btn" href="#/inventory/' + encodeURIComponent(id) + '">回批次</a>';
+
+  const say = (ok, text) => {
+    const m = $('#rcMsg');
+    if (m) m.innerHTML = '<span style="color:var(' + (ok === true ? '--ok' : ok === false ? '--bad' : '--warn') + ')">' + (ok === true ? '✔ ' : ok === false ? '✖ ' : '⚠ ') + esc(text) + '</span>';
+  };
+  const draw = () => {
+    if (seq !== state.viewSeq) return;
+    const s = summary();
+    $('#rcRoom').value = room;
+    $('#rcHereTitle').textContent = room ? '這一間：' + (roomBy[room] ? roomBy[room]['名稱'] : room) : '這一間（還沒選房間）';
+    const here = Object.keys(s).filter((k) => s[k].rooms[room]).sort((x, y) => s[y].rooms[room] - s[x].rooms[room]);
+    $('#rcHere').innerHTML = room ? (here.map((k) => {
+      const pieces = Object.keys(s[k].pieces).filter((n) => s[k].pieces[n] === room).length;
+      const man = s[k].manual[room] || 0;
+      return '<li><div class="row spread"><strong>' + esc(nameOf(k)) + '</strong><strong>' + s[k].rooms[room] + '</strong></div>' +
+        '<div class="meta">' + esc(codeOf(k)) + '｜掃到 ' + pieces + (man ? '＋手動 ' + man : '') + '</div></li>';
+    }).join('') || '<li class="muted">這間還沒點到東西。</li>') : '<li class="muted">先掃門口的房間 QR，或在上面選房間。</li>';
+    const keys = Object.keys(s).filter((k) => s[k].total || Object.keys(s[k].manual).length);
+    keys.sort((x, y) => nameOf(x).localeCompare(nameOf(y), 'zh-Hant'));
+    $('#rcAll').innerHTML = keys.map((k) => {
+      const book = rowBy[k] ? parseInt(rowBy[k]['帳面數量'], 10) || 0 : 0;
+      const miss = Object.keys(s[k].pieces).length ? missingPieces(s[k], book) : [];
+      const tone = s[k].total === book ? 'ok' : 'warn';
+      return '<li><div class="row spread"><strong>' + esc(nameOf(k)) + '</strong><span class="chip ' + tone + '">' + s[k].total + '／帳面 ' + book + '</span></div>' +
+        '<div class="meta">' + esc(codeOf(k)) + '｜' + esc(roomsText(s[k].rooms, data.rooms) || '—') + '</div>' +
+        (miss.length && miss.length < book ? '<div class="meta" style="color:var(--warn)">還沒掃到：' + esc(compactNumbers(miss)) + '</div>' : '') + '</li>';
+    }).join('') || '<li class="muted">還沒點到任何保管品。</li>';
+    const q = $('#rcQueue');
+    if (q) q.textContent = pending.length ? '待送出 ' + pending.length + ' 筆' + (sending ? '（送出中…）' : '') : '';
+  };
+
+  const flush = async () => {
+    clearTimeout(timer);
+    if (sending || !pending.length) return;
+    sending = true;
+    const group = pending.slice(0, 50);
+    let retry = false;
+    try {
+      const r = await api('room.scan', { batchId: id, entries: group }, { quiet: true });
+      const ok = {};
+      r.saved.forEach((x) => { ok[x] = true; });
+      const bad = {};
+      r.skipped.forEach((x) => { bad[x.id] = x.reason; });
+      group.forEach((e) => { if (ok[e.id]) records.push(asRecord(e, false)); });
+      pending = pending.filter((e) => !ok[e.id] && !bad[e.id]);
+      if (r.skipped.length && seq === state.viewSeq) toast('有 ' + r.skipped.length + ' 筆沒存：' + r.skipped.slice(0, 2).map((x) => x.reason).join('；'), true);
+    } catch (e) {
+      if (['NETWORK', 'TIMEOUT', 'INTERNAL', 'LOCK_TIMEOUT'].indexOf(e.code) === -1) {
+        pending = pending.filter((x) => group.indexOf(x) === -1);
+        if (seq === state.viewSeq) toast('沒送出：' + e.message, true);
+      } else {
+        retry = true;
+        if (seq === state.viewSeq) toast('沒送到（' + e.message + '），5 秒後重送', true);
+      }
+    }
+    sending = false;
+    savePending();
+    draw();
+    if (pending.length && seq === state.viewSeq) timer = setTimeout(flush, retry ? 5000 : 0);
+  };
+  const queue = (e) => {
+    pending.push(e);
+    log.push(e.id);
+    savePending();
+    draw();
+    clearTimeout(timer);
+    timer = setTimeout(flush, pending.length >= 20 ? 0 : 1500);
+  };
+  const setRoom = (code) => {
+    room = code;
+    try { localStorage.setItem(roomKey, code); } catch (e) { /* 不能存就算了 */ }
+    draw();
+  };
+
+  const handle = (text) => {
+    const raw = String(text || '').trim();
+    if (!raw) return;
+    if (/[㄀-ㄯˇˊˋ˙]/.test(raw)) { beep(false); say(false, '掃到注音符號：請把輸入法切成英文再掃'); return; }
+    const p = parseQrText(raw);
+    if (p && p.type === 'ROOM') {
+      if (!roomBy[p.key]) { beep(false); say(false, '找不到房間 ' + p.key + '（請先到「房間」建立）'); return; }
+      if (roomBy[p.key]['狀態'] === ROOM_INACTIVE) { beep(false); say(false, p.key + ' 已停用'); return; }
+      beep(true);
+      setRoom(p.key);
+      say(true, '進入 ' + p.key + ' ' + roomLabel(roomBy[p.key]));
+      return;
+    }
+    if (!p || p.type !== 'CUSTODY') { beep(false); say(false, '這不是房間或保管品的貼紙：' + raw.slice(0, 60)); return; }
+    const row = findRowByScan('CUSTODY', rows, p.key);
+    if (!row) { beep(false); say(false, '清單裡沒有這筆保管品：' + p.key); return; }
+    if (!room) { beep(false); say(false, '先掃門口的房間 QR（或選房間）'); return; }
+    const key = row['保管品鍵'];
+    if (!p.piece) {
+      beep(null);
+      const sel = $('#rcManKey');
+      sel.value = key;
+      sel.closest('details').open = true;
+      $('#rcManQty').focus();
+      say(null, '這是整筆的貼紙（沒有流水號）：' + assetName('CUSTODY', row) + '，請在下方填這間的數量');
+      return;
+    }
+    const book = parseInt(row['帳面數量'], 10) || 0;
+    const s = summary()[key];
+    const was = s && s.pieces[p.piece];
+    if (was === room) { beep(false); say(null, '這件剛點過：' + assetName('CUSTODY', row) + ' ' + pieceText(p.piece, book)); return; }
+    queue({ id: newId(), key, piece: p.piece, room, qty: 1, at: localStamp() });
+    beep(true);
+    say(true, assetName('CUSTODY', row) + ' ' + pieceText(p.piece, book) + (was ? '（原在 ' + (roomBy[was] ? roomBy[was]['名稱'] : was) + '）' : '') +
+      (p.piece > book ? '・流水號超過帳面數量' : ''));
+  };
+
+  $('#rcRoom').onchange = () => setRoom($('#rcRoom').value);
+  if (active) {
+    const input = $('#rcInput');
+    $('#rcForm').onsubmit = (ev) => { ev.preventDefault(); const v = input.value; input.value = ''; handle(v); };
+    input.addEventListener('compositionstart', () => say(false, '注音輸入法開著：請切成英文再掃'));
+    $('#rcCam').onclick = () => {
+      cam = !cam;
+      $('#rcCamBox').hidden = !cam;
+      $('#rcCam').textContent = cam ? '關閉相機' : '📷 相機';
+      if (cam) startScanner($('#rcVideo'), $('#rcCamMsg'), (t) => { handle(t); return true; });
+      else stopScanner();
+    };
+    $('#rcUndo').onclick = async () => {
+      const last = log.pop();
+      if (!last) { toast('這次還沒有掃到東西', true); return; }
+      const inQueue = pending.find((e) => e.id === last);
+      if (inQueue) {
+        pending = pending.filter((e) => e.id !== last);
+        savePending();
+      } else {
+        try { await api('room.undo', { batchId: id, ids: [last] }); } catch (e) { log.push(last); toast(e.message, true); return; }
+        const i = records.findIndex((r) => r['送出編號'] === last);
+        if (i !== -1) records.splice(i, 1);
+      }
+      say(null, '已取消上一筆');
+      draw();
+    };
+    $('#rcManGo').onclick = () => {
+      const key = $('#rcManKey').value;
+      const qty = $('#rcManQty').value.trim();
+      if (!room) { toast('先選房間', true); return; }
+      if (!key) { toast('請選保管品', true); return; }
+      if (!/^\d+$/.test(qty)) { toast('數量要填整數（0＝取消）', true); return; }
+      queue({ id: newId(), key, piece: 0, room, qty: parseInt(qty, 10), at: localStamp() });
+      $('#rcManQty').value = '';
+      say(true, nameOf(key) + '：這間記 ' + qty);
+    };
+    $('#rcApply').onclick = async (ev) => {
+      if (pending.length) { await flush(); if (pending.length) { toast('還有 ' + pending.length + ' 筆沒送出，請稍後再寫入', true); return; } }
+      const n = Object.keys(summary()).filter((k) => summary()[k].total).length;
+      if (!n) { toast('還沒點到任何保管品', true); return; }
+      if (!confirm('把 ' + n + ' 筆保管品的點數寫成盤點結果（實際數量＝總數，和帳面不同記「數量不符」）？\n可以之後再點、再寫入，以最後一次為準。')) return;
+      ev.target.disabled = true;
+      try {
+        const r = await api('room.apply', { batchId: id });
+        toast('已寫入 ' + r.written.length + ' 筆' + (r.skipped.length ? '，跳過 ' + r.skipped.length + ' 筆（' + r.skipped.slice(0, 2).map((x) => x.key + ' ' + x.reason).join('、') + '）' : ''), r.skipped.length > 0);
+        if (state.assets) delete state.assets.CUSTODY;
+      } catch (e) { toast(e.message, true); }
+      ev.target.disabled = false;
+    };
+    input.focus();
+  }
+  draw();
+  if (pending.length) flush();
 }
 
 // ----- 系所物品 -----

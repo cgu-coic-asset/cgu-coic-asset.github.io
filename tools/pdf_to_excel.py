@@ -336,6 +336,8 @@ def main():
         sys.exit('沒有財產目錄或保管品明細表')
     template = load_templates()[kind]
     cols = [c['name'] for c in template['columns']]
+    # 備註是系統裡手動寫的（例：歸屬待定），學校 PDF 沒有；不放進 Excel，匯入才不會清掉
+    cols = [c for c in cols if c != '備註']
     if kind == 'FIXED':
         if stickers:
             for n in merge_sticker(rows, stickers):

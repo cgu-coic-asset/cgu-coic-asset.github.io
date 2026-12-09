@@ -65,7 +65,9 @@ function representativePhoto(photoRows) {
  * 掃到或輸入的文字轉成 { type, key }：
  * - 貼紙網址 https://…/?F0343360037、?C000123、?II000012（任何主機都接受，只看 ? 後面）
  * - 借用單網址 https://…/?LL20261116-01 → { type: 'LOAN', key }；直接輸入借用單號（L＋8 位日期－序號）也算
- * - 直接輸入：6 位數字＝保管品 QR碼；I＋6 位數字＝物品ID；前綴-數字（CB-001）＝系所編號；10 位數字＝資產編號
+ * - 房間網址 ?R001 或直接輸入 R001 → { type: 'ROOM', key: 'R001' }
+ * - 保管品件貼紙 ?C000123.045 → { type: 'CUSTODY', key: '000123', piece: 45 }（流水號見 shared/room.js）
+ * - 直接輸入：6 位數字＝保管品 QR碼（000123.045 也可）；I＋6 位數字＝物品ID；前綴-數字（CB-001）＝系所編號；10 位數字＝資產編號
  * 看不懂回傳 null。
  */
 function parseQrText(text) {
@@ -75,14 +77,20 @@ function parseQrText(text) {
   const loanUrl = t.match(/\?L([LT]\d{8}-\d+(?:-R\d+)?)/i);
   const loanId = loanUrl ? loanUrl[1] : (/^[LT]\d{8}-\d+(-R\d+)?$/i.test(t) ? t : '');
   if (loanId) return { type: /^T/i.test(loanId) ? 'TEMP' : 'LOAN', key: loanId.toUpperCase() };
+  const room = t.match(/\?(R\d{3,})(?:[#&\s]|$)/i) || t.match(/^(R\d{3,})$/i);
+  if (room) return { type: 'ROOM', key: room[1].toUpperCase() };
   const url = t.match(/\?([FCI])([^?#&\s]+)/i);
   if (url) {
     let key = url[2];
     try { key = decodeURIComponent(key); } catch (e) { /* 原樣使用 */ }
     const type = typeFromQr(url[1].toUpperCase());
-    return type ? { type: type, key: key } : null;
+    if (!type) return null;
+    const piece = type === 'CUSTODY' ? key.match(/^(\d{6})\.(\d{1,4})$/) : null;
+    return piece ? { type: type, key: piece[1], piece: parseInt(piece[2], 10) } : { type: type, key: key };
   }
   if (/^\d{6}$/.test(t)) return { type: 'CUSTODY', key: t };
+  const piece = t.match(/^(\d{6})\.(\d{1,4})$/);
+  if (piece) return { type: 'CUSTODY', key: piece[1], piece: parseInt(piece[2], 10) };
   if (/^I\d{6}$/i.test(t)) return { type: 'ITEM', key: t.toUpperCase() };
   if (/^[A-Z0-9]{1,10}-\d{1,6}$/i.test(t)) return { type: 'ITEM', key: t.toUpperCase() };
   if (/^\d{10}$/.test(t)) return { type: 'FIXED', key: t };

@@ -73,6 +73,11 @@ test('代表照片：最新的有效建檔照片；盤點與作廢不算', () =>
 test('QR 文字解析：貼紙網址', () => {
   assert.deepStrictEqual(parseQrText('https://cgu-coic-asset.github.io/?F0343360037'), { type: 'FIXED', key: '0343360037' });
   assert.deepStrictEqual(parseQrText('https://cgu-coic-asset.github.io/?C000123'), { type: 'CUSTODY', key: '000123' });
+  assert.deepStrictEqual(parseQrText('https://cgu-coic-asset.github.io/?C000123.045'), { type: 'CUSTODY', key: '000123', piece: 45 });
+  assert.deepStrictEqual(parseQrText('000123.7'), { type: 'CUSTODY', key: '000123', piece: 7 });
+  assert.deepStrictEqual(parseQrText('https://cgu-coic-asset.github.io/?R001'), { type: 'ROOM', key: 'R001' });
+  assert.deepStrictEqual(parseQrText('r012'), { type: 'ROOM', key: 'R012' });
+  assert.deepStrictEqual(parseQrText('https://x/?CD000000256-WIREX257%40D100'), { type: 'CUSTODY', key: 'D000000256-WIREX257@D100' });
   assert.deepStrictEqual(parseQrText('https://cgu-coic-asset.github.io/?II000012'), { type: 'ITEM', key: 'I000012' });
   assert.deepStrictEqual(parseQrText('https://other.host/a/?CA01-5110010001'), { type: 'CUSTODY', key: 'A01-5110010001' });
   assert.deepStrictEqual(parseQrText('https://x/?CA01%2D5110010001#frag'), { type: 'CUSTODY', key: 'A01-5110010001' });
